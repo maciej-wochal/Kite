@@ -1,0 +1,24 @@
+{
+  "cluster_name": "eu-central",
+  "failover_enabled": true,
+  "retry_ratio": 1.5,
+  "nodes": [
+    {
+      "name": "PLC-01",
+      "active": true,
+      "net": {
+        "port": 502,
+        "tags": ["edge", "modbus"]
+      }
+    },
+    {
+      "name": "PLC-02",
+      "active": false,
+      "net": {
+        "port": 1502,
+        "tags": ["backup"]
+      },
+      "optional_note": "standby"
+    }
+  ]
+}

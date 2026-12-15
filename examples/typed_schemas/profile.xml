@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<device_profile id="1" enabled="true">
+    <title>Edge Gateway</title>
+    <endpoint host="10.0.0.10" port="8443"/>
+</device_profile>

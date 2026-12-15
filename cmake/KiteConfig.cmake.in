@@ -1,0 +1,354 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(Threads REQUIRED)
+
+if(@KITE_CONFIG_HAS_ZLIB@)
+    find_dependency(ZLIB REQUIRED)
+endif()
+
+if(@KITE_CONFIG_HAS_LIBARCHIVE@)
+    find_dependency(LibArchive REQUIRED)
+endif()
+
+if(@KITE_CONFIG_HAS_SSL@)
+    find_dependency(OpenSSL REQUIRED)
+endif()
+
+if(@KITE_CONFIG_HAS_SQLITE@)
+    find_dependency(SQLite3 REQUIRED)
+endif()
+
+if(@KITE_CONFIG_HAS_MYSQL@)
+    find_path(KITE_MYSQL_INCLUDE_DIR mysql.h PATH_SUFFIXES mysql mariadb REQUIRED)
+    find_library(KITE_MYSQL_LIBRARY NAMES mariadb mysqlclient REQUIRED)
+endif()
+
+if(@KITE_CONFIG_HAS_POSTGRES@)
+    find_path(KITE_POSTGRES_INCLUDE_DIR libpq-fe.h PATH_SUFFIXES postgresql pgsql REQUIRED)
+    find_library(KITE_POSTGRES_LIBRARY NAMES pq REQUIRED)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/KiteTargets.cmake")
+
+function(kite_add_sql_schema)
+    set(options "")
+    set(oneValueArgs
+        TARGET
+        OUTPUT
+        OUTPUT_VARIABLE
+        DRIVER
+        DB
+        HOST
+        PORT
+        USER
+        PASS
+        INIT_SQL
+        MIGRATIONS_DIR
+        NAMESPACE
+        CONNECTION
+    )
+    set(multiValueArgs DEPENDS)
+    cmake_parse_arguments(KITE_SQL "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    if(NOT TARGET Kite::kite_sql_gen)
+        message(FATAL_ERROR "kite_add_sql_schema: target Kite::kite_sql_gen is not available.")
+    endif()
+
+    if(NOT KITE_SQL_OUTPUT)
+        set(KITE_SQL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/KiteSchema.h")
+    endif()
+    get_filename_component(KITE_SQL_OUTPUT_ABS "${KITE_SQL_OUTPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(KITE_SQL_OUTPUT_DIR "${KITE_SQL_OUTPUT_ABS}" DIRECTORY)
+
+    if(NOT KITE_SQL_DRIVER)
+        set(KITE_SQL_DRIVER "QSQLITE")
+    endif()
+
+    set(_cmd_args --driver "${KITE_SQL_DRIVER}")
+    set(_depends Kite::kite_sql_gen ${KITE_SQL_DEPENDS})
+    set(_pre_cmd "")
+
+    if(KITE_SQL_INIT_SQL)
+        get_filename_component(_init_sql_abs "${KITE_SQL_INIT_SQL}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        list(APPEND _cmd_args --init-sql "${_init_sql_abs}")
+        list(APPEND _depends "${_init_sql_abs}")
+    endif()
+
+    if(KITE_SQL_MIGRATIONS_DIR)
+        get_filename_component(_mig_dir_abs "${KITE_SQL_MIGRATIONS_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        file(GLOB _mig_files CONFIGURE_DEPENDS "${_mig_dir_abs}/*.sql")
+        list(APPEND _cmd_args --migrations-dir "${_mig_dir_abs}")
+        list(APPEND _depends ${_mig_files})
+    endif()
+
+    if(KITE_SQL_DB)
+        set(_db_arg "${KITE_SQL_DB}")
+    elseif(KITE_SQL_DRIVER STREQUAL "QSQLITE" AND (KITE_SQL_INIT_SQL OR KITE_SQL_MIGRATIONS_DIR))
+        set(_db_arg "${KITE_SQL_OUTPUT_ABS}.template.db")
+        set(_pre_cmd COMMAND "${CMAKE_COMMAND}" -E rm -f "${_db_arg}")
+    else()
+        set(_db_arg "")
+    endif()
+
+    if(_db_arg)
+        list(APPEND _cmd_args --db "${_db_arg}")
+    endif()
+    if(KITE_SQL_HOST)
+        list(APPEND _cmd_args --host "${KITE_SQL_HOST}")
+    endif()
+    if(KITE_SQL_PORT)
+        list(APPEND _cmd_args --port "${KITE_SQL_PORT}")
+    endif()
+    if(KITE_SQL_USER)
+        list(APPEND _cmd_args --user "${KITE_SQL_USER}")
+    endif()
+    if(KITE_SQL_PASS)
+        list(APPEND _cmd_args --pass "${KITE_SQL_PASS}")
+    endif()
+    if(KITE_SQL_NAMESPACE)
+        list(APPEND _cmd_args --namespace "${KITE_SQL_NAMESPACE}")
+    endif()
+    if(KITE_SQL_CONNECTION)
+        list(APPEND _cmd_args --connection "${KITE_SQL_CONNECTION}")
+    endif()
+
+    list(APPEND _cmd_args --out "${KITE_SQL_OUTPUT_ABS}")
+
+    add_custom_command(
+        OUTPUT "${KITE_SQL_OUTPUT_ABS}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KITE_SQL_OUTPUT_DIR}"
+        ${_pre_cmd}
+        COMMAND $<TARGET_FILE:Kite::kite_sql_gen> ${_cmd_args}
+        DEPENDS ${_depends}
+        COMMENT "Generating ${KITE_SQL_OUTPUT_ABS} via kite_sql_gen"
+        VERBATIM
+    )
+
+    if(KITE_SQL_TARGET)
+        if(NOT TARGET "${KITE_SQL_TARGET}")
+            message(FATAL_ERROR "kite_add_sql_schema: TARGET '${KITE_SQL_TARGET}' does not exist.")
+        endif()
+        target_sources("${KITE_SQL_TARGET}" PRIVATE "${KITE_SQL_OUTPUT_ABS}")
+        target_include_directories("${KITE_SQL_TARGET}" PRIVATE "${KITE_SQL_OUTPUT_DIR}")
+    endif()
+
+    if(KITE_SQL_OUTPUT_VARIABLE)
+        set(${KITE_SQL_OUTPUT_VARIABLE} "${KITE_SQL_OUTPUT_ABS}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(kite_add_json_schema)
+    set(options "")
+    set(oneValueArgs TARGET INPUT OUTPUT OUTPUT_VARIABLE NAMESPACE ROOT MODE)
+    set(multiValueArgs DEPENDS)
+    cmake_parse_arguments(KITE_JSON "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    if(NOT TARGET Kite::kite_json_gen)
+        message(FATAL_ERROR "kite_add_json_schema: target Kite::kite_json_gen is not available.")
+    endif()
+    if(NOT KITE_JSON_INPUT)
+        message(FATAL_ERROR "kite_add_json_schema: INPUT is required.")
+    endif()
+
+    get_filename_component(KITE_JSON_INPUT_ABS "${KITE_JSON_INPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT KITE_JSON_OUTPUT)
+        set(KITE_JSON_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/JsonSchema.h")
+    endif()
+    get_filename_component(KITE_JSON_OUTPUT_ABS "${KITE_JSON_OUTPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(KITE_JSON_OUTPUT_DIR "${KITE_JSON_OUTPUT_ABS}" DIRECTORY)
+
+    set(_cmd_args --in "${KITE_JSON_INPUT_ABS}" --out "${KITE_JSON_OUTPUT_ABS}")
+    if(KITE_JSON_NAMESPACE)
+        list(APPEND _cmd_args --namespace "${KITE_JSON_NAMESPACE}")
+    endif()
+    if(KITE_JSON_ROOT)
+        list(APPEND _cmd_args --root "${KITE_JSON_ROOT}")
+    endif()
+    if(KITE_JSON_MODE)
+        list(APPEND _cmd_args --mode "${KITE_JSON_MODE}")
+    endif()
+
+    add_custom_command(
+        OUTPUT "${KITE_JSON_OUTPUT_ABS}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KITE_JSON_OUTPUT_DIR}"
+        COMMAND $<TARGET_FILE:Kite::kite_json_gen> ${_cmd_args}
+        DEPENDS Kite::kite_json_gen "${KITE_JSON_INPUT_ABS}" ${KITE_JSON_DEPENDS}
+        COMMENT "Generating ${KITE_JSON_OUTPUT_ABS} via kite_json_gen"
+        VERBATIM
+    )
+
+    if(KITE_JSON_TARGET)
+        if(NOT TARGET "${KITE_JSON_TARGET}")
+            message(FATAL_ERROR "kite_add_json_schema: TARGET '${KITE_JSON_TARGET}' does not exist.")
+        endif()
+        target_sources("${KITE_JSON_TARGET}" PRIVATE "${KITE_JSON_OUTPUT_ABS}")
+        target_include_directories("${KITE_JSON_TARGET}" PRIVATE "${KITE_JSON_OUTPUT_DIR}")
+    endif()
+
+    if(KITE_JSON_OUTPUT_VARIABLE)
+        set(${KITE_JSON_OUTPUT_VARIABLE} "${KITE_JSON_OUTPUT_ABS}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(kite_add_xml_schema)
+    set(options "")
+    set(oneValueArgs TARGET INPUT OUTPUT OUTPUT_VARIABLE NAMESPACE ROOT)
+    set(multiValueArgs DEPENDS)
+    cmake_parse_arguments(KITE_XML "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    if(NOT TARGET Kite::kite_xml_gen)
+        message(FATAL_ERROR "kite_add_xml_schema: target Kite::kite_xml_gen is not available.")
+    endif()
+    if(NOT KITE_XML_INPUT)
+        message(FATAL_ERROR "kite_add_xml_schema: INPUT is required.")
+    endif()
+
+    get_filename_component(KITE_XML_INPUT_ABS "${KITE_XML_INPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT KITE_XML_OUTPUT)
+        set(KITE_XML_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/XmlSchema.h")
+    endif()
+    get_filename_component(KITE_XML_OUTPUT_ABS "${KITE_XML_OUTPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(KITE_XML_OUTPUT_DIR "${KITE_XML_OUTPUT_ABS}" DIRECTORY)
+
+    set(_cmd_args --in "${KITE_XML_INPUT_ABS}" --out "${KITE_XML_OUTPUT_ABS}")
+    if(KITE_XML_NAMESPACE)
+        list(APPEND _cmd_args --namespace "${KITE_XML_NAMESPACE}")
+    endif()
+    if(KITE_XML_ROOT)
+        list(APPEND _cmd_args --root "${KITE_XML_ROOT}")
+    endif()
+
+    add_custom_command(
+        OUTPUT "${KITE_XML_OUTPUT_ABS}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KITE_XML_OUTPUT_DIR}"
+        COMMAND $<TARGET_FILE:Kite::kite_xml_gen> ${_cmd_args}
+        DEPENDS Kite::kite_xml_gen "${KITE_XML_INPUT_ABS}" ${KITE_XML_DEPENDS}
+        COMMENT "Generating ${KITE_XML_OUTPUT_ABS} via kite_xml_gen"
+        VERBATIM
+    )
+
+    if(KITE_XML_TARGET)
+        if(NOT TARGET "${KITE_XML_TARGET}")
+            message(FATAL_ERROR "kite_add_xml_schema: TARGET '${KITE_XML_TARGET}' does not exist.")
+        endif()
+        target_sources("${KITE_XML_TARGET}" PRIVATE "${KITE_XML_OUTPUT_ABS}")
+        target_include_directories("${KITE_XML_TARGET}" PRIVATE "${KITE_XML_OUTPUT_DIR}")
+    endif()
+
+    if(KITE_XML_OUTPUT_VARIABLE)
+        set(${KITE_XML_OUTPUT_VARIABLE} "${KITE_XML_OUTPUT_ABS}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(kite_add_csv_schema)
+    set(options "")
+    set(oneValueArgs TARGET INPUT OUTPUT OUTPUT_VARIABLE NAMESPACE ROW_NAME TABLE_NAME DELIMITER)
+    set(multiValueArgs DEPENDS)
+    cmake_parse_arguments(KITE_CSV "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    if(NOT TARGET Kite::kite_csv_gen)
+        message(FATAL_ERROR "kite_add_csv_schema: target Kite::kite_csv_gen is not available.")
+    endif()
+    if(NOT KITE_CSV_INPUT)
+        message(FATAL_ERROR "kite_add_csv_schema: INPUT is required.")
+    endif()
+
+    get_filename_component(KITE_CSV_INPUT_ABS "${KITE_CSV_INPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT KITE_CSV_OUTPUT)
+        set(KITE_CSV_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/CsvSchema.h")
+    endif()
+    get_filename_component(KITE_CSV_OUTPUT_ABS "${KITE_CSV_OUTPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(KITE_CSV_OUTPUT_DIR "${KITE_CSV_OUTPUT_ABS}" DIRECTORY)
+
+    set(_cmd_args --in "${KITE_CSV_INPUT_ABS}" --out "${KITE_CSV_OUTPUT_ABS}")
+    if(KITE_CSV_NAMESPACE)
+        list(APPEND _cmd_args --namespace "${KITE_CSV_NAMESPACE}")
+    endif()
+    if(KITE_CSV_ROW_NAME)
+        list(APPEND _cmd_args --row-name "${KITE_CSV_ROW_NAME}")
+    endif()
+    if(KITE_CSV_TABLE_NAME)
+        list(APPEND _cmd_args --table-name "${KITE_CSV_TABLE_NAME}")
+    endif()
+    if(KITE_CSV_DELIMITER)
+        list(APPEND _cmd_args --delimiter "${KITE_CSV_DELIMITER}")
+    endif()
+
+    add_custom_command(
+        OUTPUT "${KITE_CSV_OUTPUT_ABS}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KITE_CSV_OUTPUT_DIR}"
+        COMMAND $<TARGET_FILE:Kite::kite_csv_gen> ${_cmd_args}
+        DEPENDS Kite::kite_csv_gen "${KITE_CSV_INPUT_ABS}" ${KITE_CSV_DEPENDS}
+        COMMENT "Generating ${KITE_CSV_OUTPUT_ABS} via kite_csv_gen"
+        VERBATIM
+    )
+
+    if(KITE_CSV_TARGET)
+        if(NOT TARGET "${KITE_CSV_TARGET}")
+            message(FATAL_ERROR "kite_add_csv_schema: TARGET '${KITE_CSV_TARGET}' does not exist.")
+        endif()
+        target_sources("${KITE_CSV_TARGET}" PRIVATE "${KITE_CSV_OUTPUT_ABS}")
+        target_include_directories("${KITE_CSV_TARGET}" PRIVATE "${KITE_CSV_OUTPUT_DIR}")
+    endif()
+
+    if(KITE_CSV_OUTPUT_VARIABLE)
+        set(${KITE_CSV_OUTPUT_VARIABLE} "${KITE_CSV_OUTPUT_ABS}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(kite_add_settings_schema)
+    set(options "")
+    set(oneValueArgs TARGET INPUT OUTPUT OUTPUT_VARIABLE NAMESPACE ROOT FORMAT)
+    set(multiValueArgs DEPENDS)
+    cmake_parse_arguments(KITE_CFG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    if(NOT TARGET Kite::kite_settings_gen)
+        message(FATAL_ERROR "kite_add_settings_schema: target Kite::kite_settings_gen is not available.")
+    endif()
+    if(NOT KITE_CFG_INPUT)
+        message(FATAL_ERROR "kite_add_settings_schema: INPUT is required.")
+    endif()
+
+    get_filename_component(KITE_CFG_INPUT_ABS "${KITE_CFG_INPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT KITE_CFG_OUTPUT)
+        set(KITE_CFG_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/AppSettingsSchema.h")
+    endif()
+    get_filename_component(KITE_CFG_OUTPUT_ABS "${KITE_CFG_OUTPUT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(KITE_CFG_OUTPUT_DIR "${KITE_CFG_OUTPUT_ABS}" DIRECTORY)
+
+    set(_cmd_args --in "${KITE_CFG_INPUT_ABS}" --out "${KITE_CFG_OUTPUT_ABS}")
+    if(KITE_CFG_NAMESPACE)
+        list(APPEND _cmd_args --namespace "${KITE_CFG_NAMESPACE}")
+    endif()
+    if(KITE_CFG_ROOT)
+        list(APPEND _cmd_args --root "${KITE_CFG_ROOT}")
+    endif()
+    if(KITE_CFG_FORMAT)
+        list(APPEND _cmd_args --format "${KITE_CFG_FORMAT}")
+    endif()
+
+    add_custom_command(
+        OUTPUT "${KITE_CFG_OUTPUT_ABS}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KITE_CFG_OUTPUT_DIR}"
+        COMMAND $<TARGET_FILE:Kite::kite_settings_gen> ${_cmd_args}
+        DEPENDS Kite::kite_settings_gen "${KITE_CFG_INPUT_ABS}" ${KITE_CFG_DEPENDS}
+        COMMENT "Generating ${KITE_CFG_OUTPUT_ABS} via kite_settings_gen"
+        VERBATIM
+    )
+
+    if(KITE_CFG_TARGET)
+        if(NOT TARGET "${KITE_CFG_TARGET}")
+            message(FATAL_ERROR "kite_add_settings_schema: TARGET '${KITE_CFG_TARGET}' does not exist.")
+        endif()
+        target_sources("${KITE_CFG_TARGET}" PRIVATE "${KITE_CFG_OUTPUT_ABS}")
+        target_include_directories("${KITE_CFG_TARGET}" PRIVATE "${KITE_CFG_OUTPUT_DIR}")
+    endif()
+
+    if(KITE_CFG_OUTPUT_VARIABLE)
+        set(${KITE_CFG_OUTPUT_VARIABLE} "${KITE_CFG_OUTPUT_ABS}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+check_required_components(Kite)

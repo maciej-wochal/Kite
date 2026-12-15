@@ -1,0 +1,7 @@
+CREATE TABLE devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 502
+);
+
+INSERT INTO devices (name, port) VALUES ('PLC-01', 502);

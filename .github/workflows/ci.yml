@@ -1,0 +1,206 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  std-usage-audit:
+    name: StdUsageAudit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Run StdUsageAudit
+        run: python3 scripts/std_audit.py
+
+  linux:
+    name: Linux (${{ matrix.compiler }} / ${{ matrix.build_type }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        build_type: [Debug, Release]
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build clang \
+            libssl-dev zlib1g-dev libarchive-dev libsqlite3-dev
+
+      - name: Configure CMake
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DKITE_BUILD_TESTS=ON \
+            -DKITE_BUILD_EXAMPLES=ON \
+            -DKITE_STRICT_WARNINGS=ON \
+            -DKITE_ENABLE_MYSQL=OFF \
+            -DKITE_ENABLE_POSTGRES=OFF
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
+
+  linux-sanitizers:
+    name: Linux ASan + UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build clang \
+            libssl-dev zlib1g-dev libarchive-dev libsqlite3-dev
+
+      - name: Configure CMake with ASan & UBSan
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DKITE_BUILD_TESTS=ON \
+            -DKITE_BUILD_EXAMPLES=OFF \
+            -DKITE_ENABLE_PCH=OFF \
+            -DKITE_STRICT_WARNINGS=ON \
+            -DKITE_ENABLE_MYSQL=OFF \
+            -DKITE_ENABLE_POSTGRES=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-asan -j
+
+      - name: Run CTest under ASan + UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-asan --output-on-failure
+
+  windows:
+    name: Windows (MSVC / ${{ matrix.build_type }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build `
+            -DKITE_BUILD_TESTS=ON `
+            -DKITE_BUILD_EXAMPLES=ON `
+            -DKITE_STRICT_WARNINGS=ON `
+            -DKITE_ENABLE_SSL=OFF `
+            -DKITE_ENABLE_ZLIB=OFF `
+            -DKITE_ENABLE_LIBARCHIVE=OFF `
+            -DKITE_ENABLE_SQLITE=OFF `
+            -DKITE_ENABLE_MYSQL=OFF `
+            -DKITE_ENABLE_POSTGRES=OFF
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
+  coverage:
+    name: Code Coverage
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ gcovr \
+            libssl-dev zlib1g-dev libarchive-dev libsqlite3-dev
+
+      - name: Configure and build with coverage
+        run: |
+          cmake -S . -B build-cov -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DKITE_BUILD_TESTS=ON \
+            -DKITE_BUILD_EXAMPLES=OFF \
+            -DKITE_ENABLE_PCH=OFF \
+            -DKITE_ENABLE_MYSQL=OFF \
+            -DKITE_ENABLE_POSTGRES=OFF \
+            -DCMAKE_CXX_FLAGS="-O0 -g --coverage -fprofile-update=atomic" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          cmake --build build-cov -j
+
+      - name: Run CTest and generate coverage summary
+        run: |
+          ctest --test-dir build-cov --output-on-failure
+          GCOVR_ARGS=(--root . --filter 'include/Kite/' --gcov-ignore-parse-errors=negative_hits.warn_once_per_file)
+          gcovr "${GCOVR_ARGS[@]}" --print-summary
+          {
+            echo "## Test Coverage (include/Kite/)"
+            echo ""
+            echo '```text'
+            gcovr "${GCOVR_ARGS[@]}" --txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          COV_PCT=$(gcovr "${GCOVR_ARGS[@]}" --json-summary | python3 -c "import sys, json; d = json.load(sys.stdin); print(round(d.get('line_percent', (d['line_covered'] / d['line_total'] * 100.0) if d.get('line_total') else 0.0), 1))")
+          echo "COVERAGE_PCT=${COV_PCT}" >> "$GITHUB_ENV"
+
+      - name: Update coverage badge
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          pct = float(os.environ.get("COVERAGE_PCT", "0"))
+          color = "brightgreen" if pct >= 90 else ("green" if pct >= 80 else ("yellow" if pct >= 70 else "red"))
+          badge = {"schemaVersion": 1, "label": "coverage", "message": f"{pct:.1f}%", "color": color}
+          with open("/tmp/coverage-badge.json", "w", encoding="utf-8") as f:
+              json.dump(badge, f)
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions@bot.local"
+          if git fetch origin badges:badges 2>/dev/null; then
+            git checkout badges
+          else
+            git checkout --orphan badges
+          fi
+          git rm -rf . 2>/dev/null || true
+          cp /tmp/coverage-badge.json coverage-badge.json
+          git add coverage-badge.json
+          git diff --cached --quiet || (git commit -m "Update coverage badge (${COVERAGE_PCT}%)" && git push origin badges)

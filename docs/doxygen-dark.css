@@ -1,0 +1,444 @@
+:root {
+    --bg-primary: #0d1117;
+    --bg-secondary: #161b22;
+    --bg-tertiary: #21262d;
+    --bg-elevated: #1c2128;
+    --border-color: #30363d;
+    --text-primary: #e6edf3;
+    --text-secondary: #9198a1;
+    --text-muted: #6e7681;
+    --accent-primary: #58a6ff;
+    --accent-hover: #79c0ff;
+    --accent-subtle: rgba(56, 139, 253, 0.15);
+    --code-bg: #161b22;
+    --code-border: #30363d;
+    --keyword-color: #ff7b72;
+    --type-color: #79c0ff;
+    --string-color: #a5d6ff;
+    --comment-color: #8b949e;
+    --preprocessor-color: #d2a8ff;
+}
+
+html, body {
+    background-color: var(--bg-primary) !important;
+    color: var(--text-primary) !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color-scheme: dark;
+}
+
+a, a:visited, .el {
+    color: var(--accent-primary) !important;
+}
+
+a:hover, .el:hover {
+    color: var(--accent-hover) !important;
+}
+
+#top, #titlearea, div.header {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border-bottom: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+}
+
+#projectname, div.headertitle .title {
+    color: var(--text-primary) !important;
+}
+
+#projectnumber, #projectbrief {
+    color: var(--text-secondary) !important;
+}
+
+/* Top Menu & SmartMenus Dropdowns (#main-nav, .sm-dox) */
+#main-nav, #main-menu, .sm-dox {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border-top: 1px solid var(--border-color) !important;
+    border-bottom: 1px solid var(--border-color) !important;
+    box-shadow: none !important;
+}
+
+.sm-dox > li > a {
+    background-color: transparent !important;
+    background-image: none !important;
+    color: var(--text-primary) !important;
+    text-shadow: none !important;
+    border-right: 1px solid var(--border-color) !important;
+}
+
+.sm-dox > li > a:hover,
+.sm-dox > li > a:focus,
+.sm-dox > li > a:active,
+.sm-dox > li > a.highlighted {
+    background-color: var(--bg-tertiary) !important;
+    background-image: none !important;
+    color: var(--accent-hover) !important;
+    text-shadow: none !important;
+}
+
+.sm-dox ul {
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--border-color) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+
+.sm-dox ul a {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    color: var(--text-primary) !important;
+    text-shadow: none !important;
+    border-bottom: 1px solid var(--border-color) !important;
+}
+
+.sm-dox ul a:hover,
+.sm-dox ul a:focus,
+.sm-dox ul a:active,
+.sm-dox ul a.highlighted {
+    background-color: var(--bg-tertiary) !important;
+    background-image: none !important;
+    color: var(--accent-hover) !important;
+    text-shadow: none !important;
+}
+
+.sm-dox a span.sub-arrow {
+    border-top-color: var(--text-secondary) !important;
+}
+
+.sm-dox ul a span.sub-arrow {
+    border-top-color: transparent !important;
+    border-left-color: var(--text-secondary) !important;
+}
+
+.tabs, .tabs2, .tabs3, .tablist {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border-bottom: 1px solid var(--border-color) !important;
+}
+
+.tablist li, .tablist a {
+    background-image: none !important;
+    background-color: transparent !important;
+    color: var(--text-secondary) !important;
+    text-shadow: none !important;
+    border-right: 1px solid var(--border-color) !important;
+}
+
+.tablist a:hover {
+    background-color: var(--bg-tertiary) !important;
+    color: var(--text-primary) !important;
+}
+
+.tablist li.current a {
+    background-color: var(--bg-primary) !important;
+    color: var(--accent-primary) !important;
+    border-bottom: 2px solid var(--accent-primary) !important;
+}
+
+#side-nav, #nav-tree {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border-right: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+}
+
+#nav-tree .label, #nav-tree a {
+    color: var(--text-primary) !important;
+    text-shadow: none !important;
+}
+
+#nav-tree .selected {
+    background-image: none !important;
+    background-color: var(--accent-subtle) !important;
+    color: var(--accent-hover) !important;
+    text-shadow: none !important;
+}
+
+#nav-tree .selected a {
+    color: var(--accent-hover) !important;
+}
+
+#nav-sync {
+    background-color: var(--bg-tertiary) !important;
+    border: 1px solid var(--border-color) !important;
+}
+
+.ui-resizable-e {
+    background-color: var(--border-color) !important;
+    background-image: none !important;
+}
+
+#doc-content, div.contents {
+    background-color: var(--bg-primary) !important;
+    color: var(--text-primary) !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    color: var(--text-primary) !important;
+    border-bottom-color: var(--border-color) !important;
+}
+
+hr {
+    border: 0 !important;
+    border-top: 1px solid var(--border-color) !important;
+}
+
+blockquote, blockquote.doxtable {
+    background-color: var(--bg-secondary) !important;
+    border-left: 4px solid var(--accent-primary) !important;
+    color: var(--text-secondary) !important;
+    padding: 0.6rem 1rem !important;
+    border-radius: 4px;
+}
+
+table.memberdecls, table.fieldtable, table.doxtable, table.markdownTable, table.directory {
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--border-color) !important;
+    border-collapse: collapse !important;
+    color: var(--text-primary) !important;
+}
+
+.memSeparator {
+    border-bottom: 1px solid var(--border-color) !important;
+}
+
+.memItemLeft, .memItemRight, .memTemplItemLeft, .memTemplItemRight, .memTemplParams {
+    background-color: var(--bg-secondary) !important;
+    color: var(--text-primary) !important;
+    border-top: 1px solid var(--border-color) !important;
+}
+
+th, table.doxtable th, table.markdownTable th, table.fieldtable th {
+    background-color: var(--bg-tertiary) !important;
+    background-image: none !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+}
+
+td, table.doxtable td, table.markdownTable td, table.fieldtable td, table.directory td {
+    background-color: var(--bg-secondary) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+}
+
+tr.even td, tr.markdownTableRowEven td {
+    background-color: var(--bg-elevated) !important;
+}
+
+tr.odd td, tr.markdownTableRowOdd td {
+    background-color: var(--bg-secondary) !important;
+}
+
+/* Class Index (classes.html) & Alphabetical Quick Index */
+div.qindex, div.navtab {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+}
+
+div.classindex {
+    background-color: var(--bg-primary) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 6px;
+}
+
+dl.classindex {
+    background-color: var(--bg-secondary) !important;
+    border-bottom: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+}
+
+dl.classindex.even {
+    background-color: var(--bg-elevated) !important;
+}
+
+dl.classindex.odd {
+    background-color: var(--bg-secondary) !important;
+}
+
+dl.classindex dt.alphachar {
+    background-color: var(--bg-tertiary) !important;
+    color: var(--accent-primary) !important;
+    border-right: 1px solid var(--border-color) !important;
+}
+
+dl.classindex dd {
+    color: var(--text-secondary) !important;
+}
+
+h2.groupheader {
+    border-bottom: 1px solid var(--border-color) !important;
+    color: var(--accent-primary) !important;
+}
+
+.memtitle {
+    background-color: var(--bg-tertiary) !important;
+    background-image: none !important;
+    border: 1px solid var(--border-color) !important;
+    border-bottom: none !important;
+    color: var(--text-primary) !important;
+}
+
+.memproto {
+    background-color: var(--bg-elevated) !important;
+    background-image: none !important;
+    border: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+    text-shadow: none !important;
+    box-shadow: none !important;
+}
+
+.memname {
+    color: var(--text-primary) !important;
+}
+
+.memdoc {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border: 1px solid var(--border-color) !important;
+    border-top: none !important;
+    color: var(--text-primary) !important;
+    box-shadow: none !important;
+}
+
+.paramtype {
+    color: var(--type-color) !important;
+}
+
+.paramname {
+    color: #ffa657 !important;
+}
+
+code {
+    background-color: var(--bg-tertiary) !important;
+    color: #79c0ff !important;
+    padding: 0.12em 0.35em;
+    border-radius: 4px;
+    border: 1px solid var(--border-color);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+pre.fragment, div.fragment {
+    background-color: var(--code-bg) !important;
+    border: 1px solid var(--code-border) !important;
+    border-radius: 6px;
+    color: var(--text-primary) !important;
+    padding: 0.75rem 1rem !important;
+}
+
+div.line {
+    color: var(--text-primary) !important;
+    background-color: transparent !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+div.line:hover {
+    background-color: rgba(110, 118, 129, 0.15) !important;
+}
+
+span.lineno {
+    background-color: var(--bg-tertiary) !important;
+    color: var(--text-muted) !important;
+    border-right: 1px solid var(--border-color) !important;
+}
+
+span.keyword, span.keywordtype, span.keywordflow {
+    color: var(--keyword-color) !important;
+}
+
+span.stringliteral {
+    color: var(--string-color) !important;
+}
+
+span.comment {
+    color: var(--comment-color) !important;
+}
+
+span.preprocessor {
+    color: var(--preprocessor-color) !important;
+}
+
+#MSearchBox {
+    background-color: var(--bg-tertiary) !important;
+    border: 1px solid var(--border-color) !important;
+    box-shadow: none !important;
+}
+
+#MSearchField, .MSearchBoxActive #MSearchField {
+    background-color: transparent !important;
+    color: var(--text-primary) !important;
+}
+
+#MSearchSelectWindow {
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--border-color) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+
+a.SelectItem, a.SelectItem:focus, a.SelectItem:active {
+    background-color: var(--bg-secondary) !important;
+    color: var(--text-primary) !important;
+}
+
+a.SelectItem:hover {
+    background-color: var(--bg-tertiary) !important;
+    color: var(--accent-hover) !important;
+}
+
+#MSearchResultsWindow {
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--border-color) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+
+iframe#MSearchResults {
+    filter: invert(0.9) hue-rotate(180deg);
+}
+
+.memFlow, .mdescLeft, .mdescRight {
+    background-color: var(--bg-secondary) !important;
+    color: var(--text-secondary) !important;
+    border-color: var(--border-color) !important;
+}
+
+div.toc {
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--border-color) !important;
+}
+
+div.toc h3 {
+    color: var(--text-primary) !important;
+}
+
+dl.note, dl.warning, dl.attention, dl.deprecated, dl.todo, dl.remark, dl.see {
+    background-color: var(--bg-secondary) !important;
+    border-left: 4px solid var(--accent-primary) !important;
+    color: var(--text-primary) !important;
+    padding: 0.5rem 0.9rem;
+    border-radius: 4px;
+}
+
+dl.warning, dl.attention {
+    border-left-color: #f85149 !important;
+}
+
+.dyncontent svg, .dotgraph svg {
+    filter: invert(0.88) hue-rotate(180deg);
+    border-radius: 6px;
+}
+
+#nav-path ul, .navpath ul {
+    background-color: var(--bg-secondary) !important;
+    background-image: none !important;
+    border-top: 1px solid var(--border-color) !important;
+    color: var(--text-secondary) !important;
+}
+
+.navpath li.navelem a {
+    color: var(--text-secondary) !important;
+    text-shadow: none !important;
+}
+
+.navpath li.footer {
+    color: var(--text-muted) !important;
+}

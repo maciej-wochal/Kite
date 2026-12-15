@@ -1,0 +1,13 @@
+{
+  "cluster": "eu-central",
+  "nodes": [
+    {
+      "name": "PLC-01",
+      "active": true,
+      "net": {
+        "port": 502,
+        "tags": ["edge", "modbus"]
+      }
+    }
+  ]
+}

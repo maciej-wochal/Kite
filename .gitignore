@@ -1,0 +1,9 @@
+build/
+build-*/
+examples/build-*/
+*.user
+*.tmp
+.agent/
+_porting/
+docs/api/
+tags

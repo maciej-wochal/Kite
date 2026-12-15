@@ -1,0 +1,45 @@
+{
+  "$schema": "https://githubusercontent.com",
+  "name": "kite-cpp",
+  "version": "0.1.0",
+  "description": "Lightweight C++20 header-only utility library with Qt-inspired ergonomics and zero required dependencies.",
+  "homepage": "https://github.com/maciej-wochal/Kite",
+  "license": "Apache-2.0",
+  "supports": "!(uwp | xbox)",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ],
+  "features": {
+    "ssl": {
+      "description": "Enable OpenSSL TLS support for SslSocket, HTTPS, SmtpClient, and Crypto",
+      "dependencies": [
+        "openssl"
+      ]
+    },
+    "zlib": {
+      "description": "Enable zlib acceleration for Compression and Archive",
+      "dependencies": [
+        "zlib"
+      ]
+    },
+    "archive": {
+      "description": "Enable libarchive support for Archive (RAR, 7z, ZIP64, XZ, BZ2)",
+      "dependencies": [
+        "libarchive"
+      ]
+    },
+    "sqlite": {
+      "description": "Enable SQLite3 support for SqlDatabase",
+      "dependencies": [
+        "sqlite3"
+      ]
+    }
+  }
+}

@@ -1,0 +1,3 @@
+sensor_id;location;temperature;online
+101;Boiler Room;68.5;true
+102;Roof Station;14.2;false

@@ -1,0 +1,332 @@
+{
+  "scan_paths": [
+    "include/Kite",
+    "tests",
+    "examples"
+  ],
+  "extensions": [".h", ".hpp", ".cpp", ".cc"],
+  "allow_wstring_in_win32_blocks": true,
+  "forbidden_symbols": {
+    "std::int8_t": "Kite::int8",
+    "std::uint8_t": "Kite::uint8",
+    "std::int16_t": "Kite::int16",
+    "std::uint16_t": "Kite::uint16",
+    "std::int32_t": "Kite::int32",
+    "std::uint32_t": "Kite::uint32",
+    "std::int64_t": "Kite::int64",
+    "std::uint64_t": "Kite::uint64",
+    "std::ptrdiff_t": "Kite::int64 lub Kite::sizetype",
+    "std::string": "Kite::String",
+    "std::u8string": "Kite::String",
+    "std::u16string": "Kite::String",
+    "std::u32string": "Kite::String",
+    "std::wstring": "Kite::String (dozwolone tylko w adapterach Win32 #if defined(_WIN32))",
+    "std::string_view": "Kite::StringView lub Kite::ByteArrayView",
+    "std::vector": "Kite::List<T> lub Kite::ByteArray",
+    "std::array": "Kite::Array<T, N>",
+    "std::span": "Kite::Span<T>",
+    "std::map": "Kite::Map<K, V>",
+    "std::unordered_map": "Kite::HashMap<K, V>",
+    "std::set": "Kite::Set<T>",
+    "std::unordered_set": "Kite::Set<T>",
+    "std::pair": "Kite::Pair<A, B> / Kite::makePair",
+    "std::variant": "Kite::Variant",
+    "std::thread": "Kite::Thread / Kite::ThreadPool / Kite::ThreadGroup",
+    "std::jthread": "Kite::Thread / Kite::ThreadPool",
+    "std::mutex": "Kite::Mutex",
+    "std::recursive_mutex": "Kite::RecursiveMutex",
+    "std::lock_guard": "Kite::MutexLocker",
+    "std::unique_lock": "Kite::MutexLocker",
+    "std::scoped_lock": "Kite::MutexLocker",
+    "std::condition_variable": "Kite::WaitCondition",
+    "std::atomic": "Kite::AtomicInt / Kite::AtomicBool",
+    "std::regex": "Kite::RegularExpression",
+    "std::smatch": "Kite::RegularExpressionMatch",
+    "std::cmatch": "Kite::RegularExpressionMatch",
+    "std::filesystem": "Kite::Dir / Kite::File / Kite::FileInfo",
+    "std::getenv": "Kite::Env::get / Kite::qEnvironmentVariable",
+    "std::ifstream": "Kite::File / Kite::TextStream",
+    "std::ofstream": "Kite::File / Kite::TextStream",
+    "std::fstream": "Kite::File / Kite::TextStream",
+    "std::stringstream": "Kite::TextStream(&str)",
+    "std::istringstream": "Kite::TextStream(&str)",
+    "std::ostringstream": "Kite::TextStream(&str)",
+    "std::cout": "Kite::print / Kite::println / Kite::TextStream",
+    "std::cerr": "Kite::eprint / Kite::eprintln",
+    "std::clog": "Kite::eprint / Kite::eprintln",
+    "std::cin": "Kite::TextStream(stdin)",
+    "std::print": "Kite::print / Kite::println",
+    "std::println": "Kite::println",
+    "std::format": "Kite::format",
+    "std::mt19937": "Kite::RandomGenerator",
+    "std::mt19937_64": "Kite::RandomGenerator",
+    "std::random_device": "Kite::RandomGenerator::securelySeeded()",
+    "std::uniform_int_distribution": "Kite::RandomGenerator::bounded()",
+    "std::uniform_real_distribution": "Kite::RandomGenerator::generateDouble() / bounded()",
+    "std::chrono::system_clock": "Kite::DateTime",
+    "std::chrono::steady_clock": "Kite::ElapsedTimer",
+    "std::chrono::high_resolution_clock": "Kite::ElapsedTimer",
+    "::symlink": "Kite::File::createSymlink / Kite::Dir::createSymlink",
+    "::link": "Kite::File::link",
+    "::unlink": "Kite::File::remove",
+    "::mkdir": "Kite::Dir::mkdir / Kite::Dir::mkpath",
+    "::rmdir": "Kite::Dir::rmdir / Kite::Dir::removeRecursively",
+    "::fopen": "Kite::File / Kite::TextStream",
+    "::open": "Kite::File",
+    "::fork": "Kite::Process / Kite::Run",
+    "::execve": "Kite::Process / Kite::Run",
+    "::execvp": "Kite::Process / Kite::Run",
+    "::CreateFileW": "Kite::File",
+    "::CreateFileA": "Kite::File",
+    "::CreateDirectoryW": "Kite::Dir::mkdir",
+    "::RemoveDirectoryW": "Kite::Dir::rmdir",
+    "::CreateProcessW": "Kite::Process / Kite::Run",
+    "::CreateSymbolicLinkW": "Kite::File::createSymlink / Kite::Dir::createSymlink"
+  },
+  "allowed_files": {
+    "include/Kite/Containers.h": [
+      "std::int8_t",
+      "std::uint8_t",
+      "std::int16_t",
+      "std::uint16_t",
+      "std::int32_t",
+      "std::uint32_t",
+      "std::int64_t",
+      "std::uint64_t",
+      "std::vector",
+      "std::array",
+      "std::span",
+      "std::map",
+      "std::set",
+      "std::string",
+      "std::string_view",
+      "std::unordered_map",
+      "std::unordered_set",
+      "std::pair",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/String.h": [
+      "std::string",
+      "std::string_view",
+      "std::wstring",
+      "std::istringstream",
+      "std::ostringstream",
+      "std::vector",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/ByteArray.h": [
+      "std::string",
+      "std::string_view",
+      "std::vector",
+      "std::span",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/Variant.h": [
+      "std::string",
+      "std::string_view",
+      "std::variant"
+    ],
+    "include/Kite/Thread.h": [
+      "std::thread",
+      "std::mutex",
+      "std::recursive_mutex",
+      "std::lock_guard",
+      "std::unique_lock",
+      "std::condition_variable",
+      "std::atomic",
+      "std::vector",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/Timer.h": [
+      "std::chrono::steady_clock",
+      "std::atomic"
+    ],
+    "include/Kite/DateTime.h": [
+      "std::chrono::system_clock",
+      "std::chrono::steady_clock",
+      "std::istringstream",
+      "std::ostringstream"
+    ],
+    "include/Kite/RegularExpression.h": [
+      "std::regex",
+      "std::smatch",
+      "std::string",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/RandomGenerator.h": [
+      "std::mt19937_64",
+      "std::random_device",
+      "std::uniform_int_distribution"
+    ],
+    "include/Kite/TextStream.h": [
+      "std::string",
+      "std::string_view",
+      "std::ostringstream"
+    ],
+    "include/Kite/Debug.h": [
+      "std::string_view",
+      "std::ostringstream"
+    ],
+    "include/Kite/Dir.h": [
+      "std::filesystem",
+      "std::string",
+      "::mkdir",
+      "::rmdir"
+    ],
+    "include/Kite/File.h": [
+      "std::filesystem",
+      "std::string",
+      "std::wstring",
+      "std::ofstream",
+      "std::fstream",
+      "std::ptrdiff_t",
+      "::fopen",
+      "::open",
+      "::unlink"
+    ],
+    "include/Kite/FileInfo.h": [
+      "std::filesystem",
+      "std::string",
+      "::CreateFileW"
+    ],
+    "include/Kite/FileSystemWatcher.h": [
+      "std::filesystem"
+    ],
+    "include/Kite/Environment.h": [
+      "std::getenv"
+    ],
+    "include/Kite/StorageInfo.h": [
+      "std::filesystem"
+    ],
+    "include/Kite/Archive.h": [
+      "std::filesystem"
+    ],
+    "include/Kite/Process.h": [
+      "std::filesystem",
+      "std::wstring",
+      "::fork",
+      "::execve",
+      "::execvp",
+      "::open",
+      "::CreateFileW",
+      "::CreateProcessW"
+    ],
+    "include/Kite/Library.h": [
+      "std::filesystem",
+      "std::wstring"
+    ],
+
+    "include/Kite/Url.h": [
+      "std::string",
+      "std::string_view"
+    ],
+    "include/Kite/Uuid.h": [
+      "std::array",
+      "std::span",
+      "std::string_view",
+      "std::uint8_t"
+    ],
+    "include/Kite/Json.h": [
+      "std::map",
+      "std::span",
+      "std::string",
+      "std::string_view",
+      "std::vector",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/Csv.h": [
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/HttpClient.h": [
+      "std::map",
+      "std::span",
+      "std::string",
+      "std::string_view",
+      "std::unordered_map",
+      "std::vector"
+    ],
+    "include/Kite/Sql.h": [
+      "std::map",
+      "std::span",
+      "std::string",
+      "std::string_view",
+      "std::unordered_map",
+      "std::vector",
+      "std::ptrdiff_t"
+    ],
+    "include/Kite/LocalSocket.h": [
+      "std::filesystem",
+      "::CreateFileW",
+      "::unlink"
+    ],
+    "include/Kite/SharedMemory.h": [
+      "std::wstring"
+    ],
+    "include/Kite/SystemSemaphore.h": [
+      "std::wstring"
+    ],
+    "include/Kite/SerialPort.h": [
+      "std::wstring",
+      "::open",
+      "::CreateFileW"
+    ],
+    "tests/StringTests.cpp": [
+      "std::string",
+      "std::ostringstream"
+    ],
+    "tests/DirFileInfoTests.cpp": [
+      "std::filesystem"
+    ],
+    "tests/SslSocketTests.cpp": [
+      "::fopen"
+    ],
+    "tests/StdParityTests.cpp": [
+      "std::array",
+      "std::chrono::system_clock",
+      "std::filesystem",
+      "std::hash",
+      "std::int64_t",
+      "std::map",
+      "std::pair",
+      "std::set",
+      "std::size_t",
+      "std::span",
+      "std::string",
+      "std::string_view",
+      "std::uint8_t",
+      "std::unordered_map",
+      "std::unordered_set",
+      "std::variant",
+      "std::vector"
+    ],
+    "tests/StdBenchmarkTests.cpp": [
+      "std::atomic",
+      "std::chrono::steady_clock",
+      "std::cout",
+      "std::map",
+      "std::span",
+      "std::string",
+      "std::string_view",
+      "std::uint64_t",
+      "std::unordered_map",
+      "std::vector"
+    ],
+    "tests/QtBenchmarkTests.cpp": [
+      "std::atomic",
+      "std::chrono::steady_clock",
+      "std::cout",
+      "std::filesystem",
+      "std::hash",
+      "std::ifstream",
+      "std::int64_t",
+      "std::map",
+      "std::string",
+      "std::string_view",
+      "std::uint64_t",
+      "std::uint8_t",
+      "std::unordered_map",
+      "std::variant",
+      "std::vector"
+    ]
+  }
+}

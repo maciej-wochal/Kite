@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<device_profile id="42" enabled="true" gain="2.25">
+    <title>Edge Gateway</title>
+    <endpoint host="10.0.0.10" port="8443" tls="true"/>
+    <channel id="1">
+        <name>Temperature</name>
+        <unit>C</unit>
+    </channel>
+    <channel id="2">
+        <name>Pressure</name>
+        <unit>bar</unit>
+    </channel>
+    <tag>industrial</tag>
+    <tag>rtsp</tag>
+</device_profile>
