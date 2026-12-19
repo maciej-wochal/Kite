@@ -1198,7 +1198,9 @@ namespace Kite
             m_data.push_back(std::move(value));
         }
 
-        void append(const List<T>& other)
+        template <typename U>
+            requires std::derived_from<std::remove_cvref_t<U>, List<T>>
+        void append(U&& other)
         {
             m_data.insert(m_data.end(), other.m_data.begin(), other.m_data.end());
         }

@@ -1070,6 +1070,21 @@ namespace Kite
             return !(*this == other);
         }
 
+        bool operator==(const char* str) const noexcept
+        {
+            if (!str)
+                return m_data.empty();
+            const std::string_view sv(str);
+            return m_data.size() == sv.size() &&
+                   (m_data.empty() || std::memcmp(m_data.data(), sv.data(), sv.size()) == 0);
+        }
+
+        bool operator==(StringView sv) const noexcept
+        {
+            return m_data.size() == sv.size() &&
+                   (m_data.empty() || std::memcmp(m_data.data(), sv.data(), sv.size()) == 0);
+        }
+
         ByteArray operator+(const ByteArray& other) const
         {
             ByteArray result(*this);
