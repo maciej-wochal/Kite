@@ -11,6 +11,7 @@
 #include "LocalSocket.h"
 #include "MimeDatabase.h"
 #include "Network.h"
+#include "OAuth2.h"
 #include "SerialPort.h"
 #include "SmtpClient.h"
 #ifndef KITE_NO_SQL
@@ -98,6 +99,13 @@ using Kite::MqttWill;
 using Kite::Multipart;
 using Kite::MultipartPart;
 using Kite::OnProgress;
+using Kite::OAuth2AutoDiscovery;
+using Kite::OAuth2Client;
+using Kite::OAuth2Config;
+using Kite::OAuth2MailProfile;
+using Kite::OAuth2Provider;
+using Kite::OAuth2Result;
+using Kite::OAuth2Token;
 using Kite::OnResponse;
 using Kite::OnUploadProgress;
 using Kite::OpenSerial;
@@ -124,6 +132,7 @@ using Kite::SerialPort;
 using Kite::SerialPortInfo;
 using Kite::SmtpAuth;
 using Kite::SmtpClient;
+using Kite::SmtpOAuth2;
 using Kite::SoapEnvelope;
 using Kite::SmtpHost;
 using Kite::SmtpPort;
