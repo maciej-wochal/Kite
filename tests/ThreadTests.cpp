@@ -173,6 +173,32 @@ int main()
         CHECK(customPool.maxThreadCount() == 1);
     }
 
+    // 5b. Elastic ThreadPool: lazy spawning, thread reuse, and expiryTimeout retirement
+    {
+        ThreadPool elasticPool(8);
+        elasticPool.setExpiryTimeout(60);
+        CHECK(elasticPool.runningThreadCount() == 0);
+
+        // Sequential tasks should reuse the single spawned worker thread
+        for (int i = 0; i < 5; ++i)
+        {
+            elasticPool.start([]() { Thread::msleep(2); });
+            CHECK(elasticPool.waitForDone(2000));
+        }
+        CHECK(elasticPool.runningThreadCount() == 1);
+
+        // Wait past expiryTimeout -> idle worker should retire automatically down to minThreadCount (0)
+        for (int i = 0; i < 40 && elasticPool.runningThreadCount() > 0; ++i)
+            Thread::msleep(10);
+        CHECK(elasticPool.runningThreadCount() == 0);
+
+        // With minThreadCount = 2, warm threads stay alive past expiryTimeout
+        elasticPool.setMinThreadCount(2);
+        CHECK(elasticPool.runningThreadCount() == 2);
+        Thread::msleep(90);
+        CHECK(elasticPool.runningThreadCount() == 2);
+    }
+
     // 6. Channel<T>: bounded backpressure, trySend/tryReceive, receive(Timeout), close(), and range-based for loop
     {
         Channel<int> ch(2);

@@ -50,7 +50,7 @@ namespace Kite
             return sslMode;
         }
 
-        bool isEncrypted() const noexcept
+        bool isEncrypted() const noexcept override
         {
             return encrypted;
         }
@@ -446,7 +446,35 @@ namespace Kite
             const std::size_t count = std::min(maxSize, sslReadBuffer.size());
             ByteArray out = sslReadBuffer.left(count);
             sslReadBuffer.remove(0, count);
+            if (sslReadBuffer.isEmpty() && sslReadBuffer.capacity() > 16384u)
+                sslReadBuffer = ByteArray{};
             return out;
+        }
+
+        sizetype readInto(void* dst, std::size_t maxSize, int timeoutMs = 0) override
+        {
+            if (!encrypted && sslReadBuffer.isEmpty())
+                return TcpSocket::readInto(dst, maxSize, timeoutMs);
+
+            if (!dst || maxSize == 0)
+                return 0;
+
+            if (encrypted)
+            {
+                pumpSslIncoming();
+                if (sslReadBuffer.isEmpty() && timeoutMs > 0)
+                    waitForReadyRead(timeoutMs);
+            }
+
+            if (sslReadBuffer.isEmpty())
+                return 0;
+
+            const std::size_t count = std::min(maxSize, sslReadBuffer.size());
+            std::memcpy(dst, sslReadBuffer.data(), count);
+            sslReadBuffer.remove(0, count);
+            if (sslReadBuffer.isEmpty() && sslReadBuffer.capacity() > 16384u)
+                sslReadBuffer = ByteArray{};
+            return count;
         }
 
         ByteArray readAll(int initialTimeoutMs = 0) override

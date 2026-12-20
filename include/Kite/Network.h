@@ -524,6 +524,11 @@ namespace Kite
             return msg ? String(msg) : String();
         }
 
+        virtual bool isEncrypted() const noexcept
+        {
+            return false;
+        }
+
         void setReadBufferSize(std::size_t maxBytes) noexcept
         {
             maxReadBufferBytes.store(maxBytes);
@@ -939,7 +944,35 @@ namespace Kite
             const sizetype count = std::min(maxSize, readBuffer.size());
             ByteArray out = readBuffer.left(count);
             readBuffer.remove(0, count);
+            if (readBuffer.isEmpty() && readBuffer.capacity() > 16384u)
+                readBuffer = ByteArray{};
             return out;
+        }
+
+        virtual sizetype readInto(void* dst, sizetype maxSize, int timeoutMs = 0)
+        {
+            if (!dst || maxSize == 0)
+                return 0;
+
+            pumpIncoming();
+            bool isEmpty = false;
+            {
+                MutexLocker lock(bufferMutex);
+                isEmpty = readBuffer.isEmpty();
+            }
+            if (isEmpty && timeoutMs > 0)
+                waitForReadyRead(timeoutMs);
+
+            MutexLocker lock(bufferMutex);
+            if (readBuffer.isEmpty())
+                return 0;
+
+            const sizetype count = std::min(maxSize, readBuffer.size());
+            std::memcpy(dst, readBuffer.data(), count);
+            readBuffer.remove(0, count);
+            if (readBuffer.isEmpty() && readBuffer.capacity() > 16384u)
+                readBuffer = ByteArray{};
+            return count;
         }
 
         virtual ByteArray readAll(int initialTimeoutMs = 0)

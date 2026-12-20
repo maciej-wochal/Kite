@@ -615,8 +615,12 @@ namespace Kite
     {
     public:
         using Handler = std::function<HttpResponse(const HttpRequest&)>;
+        using RawHandler = std::function<void(const HttpRequest&, TcpSocket&)>;
 
-        HttpServer() = default;
+        HttpServer()
+            : workerPool(4)
+        {
+        }
         HttpServer(const HttpServer&) = delete;
         HttpServer& operator=(const HttpServer&) = delete;
 
@@ -625,14 +629,36 @@ namespace Kite
             stop();
         }
 
+        void setMinThreadPoolSize(std::size_t count) noexcept
+        {
+            workerPool.setMinThreadCount(static_cast<int>(count));
+        }
+
+        std::size_t minThreadPoolSize() const noexcept
+        {
+            return static_cast<std::size_t>(workerPool.minThreadCount());
+        }
+
         void setThreadPoolSize(std::size_t count) noexcept
         {
-            workerCount.store((count == 0) ? 1 : count);
+            const std::size_t clamped = (count == 0) ? 1 : count;
+            workerCount.store(clamped);
+            workerPool.setMaxThreadCount(static_cast<int>(clamped));
         }
 
         std::size_t threadPoolSize() const noexcept
         {
             return workerCount.load();
+        }
+
+        void setThreadExpiryTimeout(int msecs) noexcept
+        {
+            workerPool.setExpiryTimeout(msecs);
+        }
+
+        int threadExpiryTimeout() const noexcept
+        {
+            return workerPool.expiryTimeout();
         }
 
         void setMaxHeaderCount(std::size_t count) noexcept
@@ -816,6 +842,11 @@ namespace Kite
             addRoute(std::move(methods), std::move(patterns), std::move(handler));
         }
 
+        void rawRoute(StringList methods, StringList patterns, RawHandler handler, RoutePolicy policy = {})
+        {
+            addRawRoute(std::move(methods), std::move(patterns), std::move(handler), policy);
+        }
+
         template <typename... Args, std::enable_if_t<HttpDetail::AreRouteArgsV<Args...>, int> = 0>
         void route(StringList methods, StringList patterns, Args&&... args)
         {
@@ -835,15 +866,9 @@ namespace Kite
             if (!tcpServer.listen(address, port, backlog))
                 return false;
 
-            const sizetype numWorkers = workerCount.load();
+            inFlightConnections.store(0, std::memory_order_release);
+            workerPool.setMaxThreadCount(static_cast<int>(workerCount.load()));
             running.store(true);
-            workers.reserve(numWorkers);
-            for (sizetype i = 0; i < numWorkers; ++i)
-            {
-                auto w = Thread::create([this](Thread&) { workerLoop(); });
-                w->start();
-                workers.append(std::move(w));
-            }
 
             acceptThread = Thread::create([this](Thread&) { acceptLoop(); });
             acceptThread->start();
@@ -875,20 +900,7 @@ namespace Kite
                 acceptThread.reset();
             }
 
-            queueCv.wakeAll();
-            for (auto& w : workers)
-            {
-                if (w)
-                    w->wait();
-            }
-            workers.clear();
-
-            MutexLocker lock(queueMutex);
-            while (!pendingClients.empty())
-            {
-                Detail::closeSocket(pendingClients.front());
-                pendingClients.pop();
-            }
+            workerPool.waitForDone(5000);
         }
 
         void acceptLoop()
@@ -906,18 +918,20 @@ namespace Kite
                 if (rawFd == Detail::kInvalidSocket)
                     continue;
 
-                bool enqueued = false;
+                const std::size_t inFlight = inFlightConnections.load(std::memory_order_acquire);
+                if (running.load() && inFlight < maxPendingConnections.load())
                 {
-                    MutexLocker lock(queueMutex);
-                    if (running.load() && pendingClients.size() < maxPendingConnections.load())
-                    {
-                        pendingClients.push(rawFd);
-                        enqueued = true;
-                    }
-                }
-                if (enqueued)
-                {
-                    queueCv.wakeOne();
+                    inFlightConnections.fetch_add(1, std::memory_order_release);
+                    workerPool.start(
+                        [this, rawFd]()
+                        {
+                            if (running.load())
+                                handleClientDescriptor(rawFd);
+                            else
+                                Detail::closeSocket(rawFd);
+                            inFlightConnections.fetch_sub(1, std::memory_order_release);
+                        }
+                    );
                 }
                 else
                 {
@@ -925,27 +939,6 @@ namespace Kite
                     overloadClient.write(HttpResponse(503, "Server Busy").serialize(true));
                     overloadClient.disconnectFromHost();
                 }
-            }
-        }
-
-        void workerLoop()
-        {
-            while (true)
-            {
-                Detail::SocketHandle clientFd = Detail::kInvalidSocket;
-                {
-                    MutexLocker lock(queueMutex);
-                    queueCv.wait(queueMutex, [this]() { return !running.load() || !pendingClients.empty(); });
-
-                    if (!running.load())
-                        return;
-
-                    clientFd = pendingClients.front();
-                    pendingClients.pop();
-                }
-
-                if (clientFd != Detail::kInvalidSocket)
-                    handleClientDescriptor(clientFd);
             }
         }
 
@@ -1228,11 +1221,18 @@ namespace Kite
             }
 
             Handler matchedHandler;
+            RawHandler matchedRawHandler;
             RoutePolicy routePolicy;
-            const bool hasMatchedRoute = resolveRoute(req, matchedHandler, routePolicy);
+            const bool hasMatchedRoute = resolveRoute(req, matchedHandler, matchedRawHandler, routePolicy);
             const sizetype effectiveMaxBodySize =
                 routePolicy.hasMaxBodySize ? routePolicy.maxBodySize : maxBodySize.load();
             const int effectiveReadTimeoutMs = routePolicy.hasTimeout ? routePolicy.timeoutMs : 5000;
+
+            if (HttpDetail::equalsIgnoreCase(req.header("Expect").view(), "100-continue"))
+            {
+                if (socket.write("HTTP/1.1 100 Continue\r\n\r\n", 3000) < 0)
+                    return;
+            }
 
             if (hasTransferEncoding)
             {
@@ -1294,6 +1294,18 @@ namespace Kite
                 }
             }
 
+            if (hasMatchedRoute && matchedRawHandler)
+            {
+                try
+                {
+                    matchedRawHandler(req, socket);
+                }
+                catch (...)
+                {
+                }
+                return;
+            }
+
             HttpResponse response = dispatchResolvedRequest(req, hasMatchedRoute, matchedHandler);
             const bool keepAlive = clientRequestedKeepAlive && !clientRequestedClose && running.load() &&
                                    (reqIdx + 1 < kMaxKeepAliveRequests);
@@ -1308,6 +1320,7 @@ namespace Kite
             String pattern;
             bool prefixMatch = false;
             Handler handler;
+            RawHandler rawHandler;
             RoutePolicy policy;
         };
 
@@ -1374,7 +1387,7 @@ namespace Kite
             return false;
         }
 
-        bool resolveRoute(HttpRequest& req, Handler& outHandler, RoutePolicy& outPolicy)
+        bool resolveRoute(HttpRequest& req, Handler& outHandler, RawHandler& outRawHandler, RoutePolicy& outPolicy)
         {
             MutexLocker lock(routesMutex);
             for (const auto& entry : routes)
@@ -1382,6 +1395,7 @@ namespace Kite
                 if (matchRouteEntry(entry, req.reqMethod.view(), req.reqPath.view(), &req.matchedSubPath))
                 {
                     outHandler = entry.handler;
+                    outRawHandler = entry.rawHandler;
                     outPolicy = entry.policy;
                     return true;
                 }
@@ -1430,6 +1444,25 @@ namespace Kite
             }
         }
 
+        void addRawRoute(StringList methods, StringList patterns, RawHandler handler, RoutePolicy policy = {})
+        {
+            if (!handler)
+                return;
+            MutexLocker lock(routesMutex);
+            for (const auto& pat : patterns)
+            {
+                if (pat.isEmpty())
+                    continue;
+                RouteEntry entry;
+                entry.methods = methods;
+                entry.prefixMatch = pat.endsWith("/*");
+                entry.pattern = entry.prefixMatch ? pat.left(pat.size() - 1) : pat;
+                entry.rawHandler = handler;
+                entry.policy = policy;
+                routes.append(std::move(entry));
+            }
+        }
+
         TcpServer tcpServer;
         AtomicSize workerCount{4};
         AtomicSize maxHeaderCount{100};
@@ -1446,9 +1479,7 @@ namespace Kite
 
         AtomicBool running{false};
         Thread::Ptr acceptThread;
-        List<Thread::Ptr> workers;
-        Mutex queueMutex;
-        WaitCondition queueCv;
-        std::queue<Detail::SocketHandle> pendingClients;
+        ThreadPool workerPool;
+        AtomicSize inFlightConnections{0};
     };
 } // namespace Kite

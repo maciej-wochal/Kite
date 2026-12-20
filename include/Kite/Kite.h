@@ -6,6 +6,7 @@
 #include "Csv.h"
 #include "Format.h"
 #include "HttpClient.h"
+#include "HttpProxy.h"
 #include "HttpServer.h"
 #include "Json.h"
 #include "LocalSocket.h"
@@ -67,10 +68,12 @@ using Kite::HostName;
 using Kite::HtmlBody;
 using Kite::HttpError;
 using Kite::HttpErrorCode;
+using Kite::HttpProxy;
 using Kite::HttpRequest;
 using Kite::HttpResponse;
 using Kite::HttpServer;
 using Kite::HttpSession;
+using Kite::ProxyOptions;
 using Kite::IncludeHidden;
 using Kite::JsonArray;
 using Kite::JsonDocument;

@@ -969,24 +969,16 @@ namespace Kite
         AtomicBool autoCleanup{false};
     };
 
-    /// @brief Fixed-size worker thread pool supporting Async() tasks, Future::then(), and whenAll().
-    ///
-    /// @code
-    /// ThreadPool pool(4);
-    /// auto f = Async(pool, []() { return 21; }).then([](int x) { return x * 2; });
-    /// println("Result: {}", f.get());
-    /// @endcode
+    /// @brief Elastic worker thread pool supporting Async() tasks, Future::then(), and whenAll().
     template <typename T>
     class Future;
 
     class ThreadPool
     {
     public:
-        explicit ThreadPool(std::size_t threadCount = Thread::idealThreadCount())
+        explicit ThreadPool(std::size_t maxThreads = Thread::idealThreadCount())
         {
-            const std::size_t initialCount = threadCount == 0 ? 1 : threadCount;
-            maxThreadsLimit = initialCount;
-            startWorkers(initialCount);
+            maxThreadsLimit = maxThreads == 0 ? 1u : maxThreads;
         }
 
         ThreadPool(const ThreadPool&) = delete;
@@ -1003,27 +995,70 @@ namespace Kite
             return &instance;
         }
 
+        void setMinThreadCount(int minThreads)
+        {
+            const sizetype target = minThreads < 0 ? 0u : static_cast<sizetype>(minThreads);
+            {
+                MutexLocker lock(queueMutex);
+                minThreadsLimit = target;
+                if (maxThreadsLimit < minThreadsLimit)
+                    maxThreadsLimit = minThreadsLimit;
+                if (!stopping.load() && runningWorkers < minThreadsLimit)
+                    spawnWorkersLocked(minThreadsLimit - runningWorkers);
+            }
+            queueCv.wakeAll();
+        }
+
+        int minThreadCount() const noexcept
+        {
+            MutexLocker lock(queueMutex);
+            return static_cast<int>(minThreadsLimit);
+        }
+
         void setMaxThreadCount(int maxThreads)
         {
-            const std::size_t target = maxThreads < 1 ? 1u : static_cast<std::size_t>(maxThreads);
+            const sizetype target = maxThreads < 1 ? 1u : static_cast<sizetype>(maxThreads);
             {
-                std::lock_guard<std::mutex> lock(queueMutex);
+                MutexLocker lock(queueMutex);
                 maxThreadsLimit = target;
-                if (!stopping.load() && runningWorkers < maxThreadsLimit)
-                    spawnWorkersLocked(maxThreadsLimit - runningWorkers);
+                if (minThreadsLimit > maxThreadsLimit)
+                    minThreadsLimit = maxThreadsLimit;
+                if (!stopping.load() && idleWorkers == 0 && !tasks.isEmpty() && runningWorkers < maxThreadsLimit)
+                {
+                    const sizetype freeSlots = maxThreadsLimit - runningWorkers;
+                    const sizetype needed = tasks.size() < freeSlots ? tasks.size() : freeSlots;
+                    spawnWorkersLocked(needed);
+                }
             }
-            queueCv.notify_all();
+            queueCv.wakeAll();
         }
 
         int maxThreadCount() const noexcept
         {
-            std::lock_guard<std::mutex> lock(queueMutex);
+            MutexLocker lock(queueMutex);
             return static_cast<int>(maxThreadsLimit);
+        }
+
+        void setExpiryTimeout(int msecs) noexcept
+        {
+            expiryTimeoutMs.store(msecs);
+            queueCv.wakeAll();
+        }
+
+        int expiryTimeout() const noexcept
+        {
+            return expiryTimeoutMs.load();
         }
 
         int activeThreadCount() const noexcept
         {
             return static_cast<int>(activeTasks.load());
+        }
+
+        int runningThreadCount() const noexcept
+        {
+            MutexLocker lock(queueMutex);
+            return static_cast<int>(runningWorkers);
         }
 
         template <typename... Ts>
@@ -1035,65 +1070,119 @@ namespace Kite
             if (!task)
                 return;
 
+            List<Thread::Ptr> retiredToJoin;
+            bool shouldNotify = false;
             {
-                std::lock_guard<std::mutex> lock(queueMutex);
+                MutexLocker lock(queueMutex);
                 if (stopping.load())
                     return;
-                tasks.push(std::move(task));
+
+                collectFinishedWorkersLocked(retiredToJoin);
+                tasks.append(std::move(task));
                 ++unfinishedTasks;
+
+                if (idleWorkers >= tasks.size())
+                    shouldNotify = true;
+                else if (runningWorkers < maxThreadsLimit)
+                    spawnWorkersLocked(1);
+                else if (idleWorkers > 0)
+                    shouldNotify = true;
             }
-            queueCv.notify_one();
+
+            if (shouldNotify)
+                queueCv.wakeOne();
+
+            for (auto& w : retiredToJoin)
+            {
+                if (w)
+                    w->wait();
+            }
         }
 
         bool waitForDone(int msecs = -1)
         {
-            std::unique_lock<std::mutex> lock(queueMutex);
+            MutexLocker lock(queueMutex);
             if (msecs < 0)
             {
-                doneCv.wait(lock, [this]() { return unfinishedTasks == 0; });
+                doneCv.wait(queueMutex, [this]() { return unfinishedTasks == 0; });
                 return true;
             }
-            return doneCv.wait_for(lock, std::chrono::milliseconds(msecs), [this]() { return unfinishedTasks == 0; });
+            return doneCv.wait(queueMutex, static_cast<unsigned long>(msecs), [this]() { return unfinishedTasks == 0; });
         }
 
     private:
-        void startWorkers(std::size_t count)
+        friend class HttpServer;
+
+        void restart()
         {
-            std::lock_guard<std::mutex> lock(queueMutex);
-            spawnWorkersLocked(count);
+            shutdown();
+            MutexLocker lock(queueMutex);
+            stopping.store(false);
+            if (minThreadsLimit > 0)
+                spawnWorkersLocked(minThreadsLimit);
         }
 
-        void spawnWorkersLocked(std::size_t count)
+        void collectFinishedWorkersLocked(List<Thread::Ptr>& outFinished)
+        {
+            for (sizetype idx = 0; idx < workers.size();)
+            {
+                if (workers[idx] && workers[idx]->isFinished())
+                {
+                    outFinished.append(std::move(workers[idx]));
+                    workers.removeAt(idx);
+                }
+                else
+                {
+                    ++idx;
+                }
+            }
+        }
+
+        void spawnWorkersLocked(sizetype count)
         {
             workers.reserve(workers.size() + count);
-            for (std::size_t i = 0; i < count; ++i)
+            for (sizetype i = 0; i < count; ++i)
             {
                 ++runningWorkers;
-                workers.emplace_back(
-                    [this]()
+                auto w = Thread::create(
+                    [this](Thread&)
                     {
                         while (true)
                         {
                             std::function<void()> job;
                             {
-                                std::unique_lock<std::mutex> lock(queueMutex);
-                                queueCv.wait(
-                                    lock,
-                                    [this]()
-                                    { return stopping.load() || !tasks.empty() || runningWorkers > maxThreadsLimit; }
-                                );
-                                if (stopping.load() && tasks.empty())
+                                MutexLocker lock(queueMutex);
+                                ++idleWorkers;
+                                const int timeoutMs = expiryTimeoutMs.load();
+                                auto wakePred = [this]()
+                                { return stopping.load() || !tasks.isEmpty() || runningWorkers > maxThreadsLimit; };
+
+                                bool wokeByPred = false;
+                                if (timeoutMs < 0)
+                                {
+                                    queueCv.wait(queueMutex, wakePred);
+                                    wokeByPred = true;
+                                }
+                                else
+                                {
+                                    wokeByPred = queueCv.wait(
+                                        queueMutex, static_cast<unsigned long>(timeoutMs), wakePred
+                                    );
+                                }
+                                --idleWorkers;
+
+                                if ((stopping.load() && tasks.isEmpty()) ||
+                                    (runningWorkers > maxThreadsLimit && tasks.isEmpty()) ||
+                                    (!wokeByPred && tasks.isEmpty() && runningWorkers > minThreadsLimit))
                                 {
                                     --runningWorkers;
                                     return;
                                 }
-                                if (runningWorkers > maxThreadsLimit)
-                                {
-                                    --runningWorkers;
-                                    return;
-                                }
+                                if (tasks.isEmpty())
+                                    continue;
+
                                 job = std::move(tasks.front());
-                                tasks.pop();
+                                tasks.removeAt(0);
                             }
 
                             ++activeTasks;
@@ -1112,45 +1201,55 @@ namespace Kite
                         }
                     }
                 );
+                w->start();
+                workers.append(std::move(w));
             }
         }
 
         void finishOneTask()
         {
-            std::lock_guard<std::mutex> lock(queueMutex);
+            MutexLocker lock(queueMutex);
             if (unfinishedTasks > 0)
                 --unfinishedTasks;
             if (unfinishedTasks == 0)
-                doneCv.notify_all();
+                doneCv.wakeAll();
         }
 
         void shutdown()
         {
-            std::vector<std::thread> toJoin;
+            List<Thread::Ptr> toJoin;
             {
-                std::lock_guard<std::mutex> lock(queueMutex);
+                MutexLocker lock(queueMutex);
                 stopping.store(true);
-                toJoin.swap(workers);
+                toJoin = std::move(workers);
+                workers.clear();
+                tasks.clear();
+                unfinishedTasks = 0;
                 runningWorkers = 0;
+                idleWorkers = 0;
             }
-            queueCv.notify_all();
+            queueCv.wakeAll();
+            doneCv.wakeAll();
             for (auto& w : toJoin)
             {
-                if (w.joinable())
-                    w.join();
+                if (w)
+                    w->wait();
             }
         }
 
-        std::vector<std::thread> workers;
-        std::queue<std::function<void()>> tasks;
-        mutable std::mutex queueMutex;
-        detail::ThreadCondVar queueCv;
-        detail::ThreadCondVar doneCv;
-        std::atomic<bool> stopping{false};
-        std::atomic<std::size_t> activeTasks{0};
-        std::size_t unfinishedTasks = 0;
-        std::size_t maxThreadsLimit = 0;
-        std::size_t runningWorkers = 0;
+        List<Thread::Ptr> workers;
+        List<std::function<void()>> tasks;
+        mutable Mutex queueMutex;
+        WaitCondition queueCv;
+        WaitCondition doneCv;
+        AtomicBool stopping{false};
+        AtomicInt expiryTimeoutMs{30000};
+        AtomicSize activeTasks{0};
+        sizetype unfinishedTasks = 0;
+        sizetype minThreadsLimit = 0;
+        sizetype maxThreadsLimit = 0;
+        sizetype runningWorkers = 0;
+        sizetype idleWorkers = 0;
     };
 
     template <typename T = Thread> class ThreadGroup
