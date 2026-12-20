@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <Kite/Kite.h>
+#include <Kite/Core.h>
+#include <Kite/Sql.h>
+
+using namespace Kite;
 
 #include <cstdio>
 #ifdef _WIN32

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <Kite/Kite.h>
+#include <Kite/Core.h>
 
 using namespace Kite;
 
