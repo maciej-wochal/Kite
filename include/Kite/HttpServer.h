@@ -6,7 +6,9 @@
 #include "ByteArray.h"
 #include "Compression.h"
 #include "File.h"
+#include "FileInfo.h"
 #include "Json.h"
+#include "MimeDatabase.h"
 #include "String.h"
 #include "Url.h"
 #include "Xml.h"
@@ -120,6 +122,123 @@ namespace Kite
                 list.emplace_back(name.trimmed().toString(), val.trimmed().toString());
             }
             return list;
+        }
+
+        inline bool parseUintMaxDecimal(StringView raw, std::uintmax_t& out) noexcept
+        {
+            raw = raw.trimmed();
+            if (raw.isEmpty())
+                return false;
+
+            std::uintmax_t value = 0;
+            for (char c : raw)
+            {
+                if (c < '0' || c > '9')
+                    return false;
+                const std::uintmax_t digit = static_cast<std::uintmax_t>(c - '0');
+                if (value > (std::numeric_limits<std::uintmax_t>::max() - digit) / 10u)
+                    return false;
+                value = value * 10u + digit;
+            }
+            out = value;
+            return true;
+        }
+
+        inline bool parseByteRange(
+            StringView rangeHeader,
+            std::uintmax_t fileSize,
+            std::uintmax_t& outStart,
+            std::uintmax_t& outEnd,
+            bool& outValid
+        ) noexcept
+        {
+            const StringView trimmed = rangeHeader.trimmed();
+            if (trimmed.isEmpty())
+                return false;
+
+            outValid = false;
+            const auto eqCut = trimmed.splitOnce('=');
+            if (!eqCut || !equalsIgnoreCase(eqCut.first.trimmed(), "bytes"))
+                return true;
+
+            const StringView spec = eqCut.second.trimmed();
+            if (spec.isEmpty() || spec.contains(','))
+                return true;
+
+            const auto dashCut = spec.splitOnce('-');
+            if (!dashCut)
+                return true;
+
+            const StringView startPart = dashCut.first.trimmed();
+            const StringView endPart = dashCut.second.trimmed();
+            if (fileSize == 0)
+                return true;
+
+            if (startPart.isEmpty())
+            {
+                std::uintmax_t suffixLen = 0;
+                if (!parseUintMaxDecimal(endPart, suffixLen) || suffixLen == 0)
+                    return true;
+                outStart = (suffixLen >= fileSize) ? 0 : (fileSize - suffixLen);
+                outEnd = fileSize - 1;
+                outValid = true;
+                return true;
+            }
+
+            std::uintmax_t startVal = 0;
+            if (!parseUintMaxDecimal(startPart, startVal) || startVal >= fileSize)
+                return true;
+
+            if (endPart.isEmpty())
+            {
+                outStart = startVal;
+                outEnd = fileSize - 1;
+                outValid = true;
+                return true;
+            }
+
+            std::uintmax_t endVal = 0;
+            if (!parseUintMaxDecimal(endPart, endVal) || endVal < startVal)
+                return true;
+
+            outStart = startVal;
+            outEnd = (endVal >= fileSize) ? (fileSize - 1) : endVal;
+            outValid = true;
+            return true;
+        }
+
+        inline String formatFileEtag(std::uintmax_t fileSize, int64 mtimeNs)
+        {
+            return "\"" + String::number(static_cast<uint64>(fileSize), 16) + "-" +
+                   String::number(static_cast<uint64>(mtimeNs), 16) + "\"";
+        }
+
+        inline StringView stripWeakEtagPrefix(StringView tag) noexcept
+        {
+            tag = tag.trimmed();
+            if (tag.startsWith("W/") || tag.startsWith("w/"))
+                tag = tag.sliced(2).trimmed();
+            return tag;
+        }
+
+        inline bool matchesIfNoneMatch(StringView ifNoneMatch, StringView currentEtag) noexcept
+        {
+            if (ifNoneMatch.trimmed().isEmpty() || currentEtag.isEmpty())
+                return false;
+
+            const StringView normCurrent = stripWeakEtagPrefix(currentEtag);
+            StringView rest = ifNoneMatch;
+            while (!rest.isEmpty())
+            {
+                const auto cut = rest.splitOnce(',');
+                const StringView token = stripWeakEtagPrefix(cut ? cut.first : rest);
+                if (token == "*" || (!token.isEmpty() && token == normCurrent))
+                    return true;
+                if (!cut)
+                    break;
+                rest = cut.second;
+            }
+            return false;
         }
     } // namespace HttpDetail
 
@@ -513,12 +632,15 @@ namespace Kite
                 case 204: return "No Content";
                 case 301: return "Moved Permanently";
                 case 302: return "Found";
+                case 206: return "Partial Content";
                 case 304: return "Not Modified";
                 case 400: return "Bad Request";
                 case 401: return "Unauthorized";
                 case 403: return "Forbidden";
                 case 404: return "Not Found";
                 case 405: return "Method Not Allowed";
+                case 416: return "Range Not Satisfiable";
+                case 429: return "Too Many Requests";
                 case 500: return "Internal Server Error";
                 case 503: return "Service Unavailable";
                 default: return "OK";
@@ -892,6 +1014,171 @@ namespace Kite
         {
             MutexLocker lock(routesMutex);
             notFoundHandler = std::move(handler);
+        }
+
+        void setRawNotFoundHandler(RawHandler handler)
+        {
+            MutexLocker lock(routesMutex);
+            rawNotFoundHandler = std::move(handler);
+        }
+
+        static bool serveFile(
+            const HttpRequest& req,
+            TcpSocket& socket,
+            const String& filePath,
+            StringView contentType = {},
+            bool closeConnection = true,
+            int ioTimeoutMs = 15000
+        )
+        {
+            const bool isGet = HttpDetail::equalsIgnoreCase(req.method().view(), "GET");
+            const bool isHead = HttpDetail::equalsIgnoreCase(req.method().view(), "HEAD");
+            if (!isGet && !isHead)
+            {
+                HttpResponse resp(405, "Method Not Allowed");
+                resp.setHeader("Allow", "GET, HEAD");
+                return socket.write(resp.serialize(closeConnection), ioTimeoutMs) >= 0;
+            }
+
+            const FileInfo info(filePath);
+            if (!info.isFile())
+                return socket.write(HttpResponse::notFound("404 Not Found").serialize(closeConnection), ioTimeoutMs) >= 0;
+
+            const std::uintmax_t fileSize = info.size();
+            const String etag = HttpDetail::formatFileEtag(fileSize, info.lastModifiedTimestampNs());
+            const DateTime mtimeDt = info.lastModified();
+            const String lastModStr = mtimeDt.isValid() ? mtimeDt.toUtcString("%a, %d %b %Y %H:%M:%S GMT") : String();
+
+            const String ifNoneMatch = req.header("If-None-Match");
+            const String ifModifiedSince = req.header("If-Modified-Since");
+            bool notModified = false;
+            if (!ifNoneMatch.isEmpty())
+                notModified = HttpDetail::matchesIfNoneMatch(ifNoneMatch.view(), etag.view());
+            else if (!ifModifiedSince.isEmpty() && !lastModStr.isEmpty())
+                notModified = (ifModifiedSince.trimmed() == lastModStr);
+
+            if (notModified)
+            {
+                HttpResponse resp(304, ByteArray{}, {});
+                resp.setHeader("ETag", etag);
+                if (!lastModStr.isEmpty())
+                    resp.setHeader("Last-Modified", lastModStr);
+                resp.setHeader("Accept-Ranges", "bytes");
+                return socket.write(resp.serialize(closeConnection), ioTimeoutMs) >= 0;
+            }
+
+            std::uintmax_t rangeStart = 0;
+            std::uintmax_t rangeEnd = (fileSize > 0) ? (fileSize - 1) : 0;
+            bool isPartial = false;
+
+            const String rangeHeader = req.header("Range");
+            if (!rangeHeader.isEmpty())
+            {
+                bool validRange = false;
+                if (HttpDetail::parseByteRange(rangeHeader.view(), fileSize, rangeStart, rangeEnd, validRange))
+                {
+                    if (!validRange)
+                    {
+                        HttpResponse resp(416, "Range Not Satisfiable");
+                        resp.setHeader("Content-Range", "bytes */" + String::number(static_cast<uint64>(fileSize)));
+                        resp.setHeader("Accept-Ranges", "bytes");
+                        return socket.write(resp.serialize(closeConnection), ioTimeoutMs) >= 0;
+                    }
+                    isPartial = true;
+                }
+            }
+
+            const std::uintmax_t sendLength = (fileSize == 0) ? 0 : (rangeEnd - rangeStart + 1);
+            String resolvedMime = contentType.isEmpty() ? MimeDatabase().mimeTypeForFile(filePath).name()
+                                                        : String(contentType);
+            if (resolvedMime.isEmpty())
+                resolvedMime = "application/octet-stream";
+
+            File file(filePath);
+            if (isGet && sendLength > 0)
+            {
+                if (!file.open(File::ReadOnly))
+                    return socket.write(HttpResponse::notFound("404 Not Found").serialize(closeConnection), ioTimeoutMs) >= 0;
+                if (rangeStart > 0 && !file.seek(rangeStart))
+                    return socket.write(HttpResponse(500, "Internal Server Error").serialize(closeConnection), ioTimeoutMs) >= 0;
+            }
+
+            String hdr;
+            hdr.reserve(384);
+            hdr += isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n";
+            hdr += "Content-Type: " + resolvedMime + "\r\n";
+            hdr += "Content-Length: " + String::number(static_cast<uint64>(sendLength)) + "\r\n";
+            hdr += "Accept-Ranges: bytes\r\n";
+            hdr += "ETag: " + etag + "\r\n";
+            if (!lastModStr.isEmpty())
+                hdr += "Last-Modified: " + lastModStr + "\r\n";
+            if (isPartial)
+            {
+                hdr += "Content-Range: bytes " + String::number(static_cast<uint64>(rangeStart)) + "-" +
+                       String::number(static_cast<uint64>(rangeEnd)) + "/" +
+                       String::number(static_cast<uint64>(fileSize)) + "\r\n";
+            }
+            hdr += closeConnection ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n";
+
+            if (socket.write(hdr.view(), ioTimeoutMs) < 0)
+                return false;
+            if (!isGet || sendLength == 0)
+                return true;
+
+            constexpr std::uintmax_t kChunkSize = 32768u;
+            std::uintmax_t remaining = sendLength;
+            while (remaining > 0)
+            {
+                const sizetype toRead = static_cast<sizetype>(std::min<std::uintmax_t>(kChunkSize, remaining));
+                const ByteArray chunk = file.readBytes(toRead);
+                if (chunk.isEmpty() || socket.write(chunk.view(), ioTimeoutMs) < 0)
+                    return false;
+                remaining -= static_cast<std::uintmax_t>(chunk.size());
+            }
+            return true;
+        }
+
+        static bool serveStaticDirectory(
+            const HttpRequest& req,
+            TcpSocket& socket,
+            const String& rootDir,
+            const StringList& indexFiles = {"index.html", "index.htm", "index.nginx-debian.html"},
+            bool closeConnection = true,
+            int ioTimeoutMs = 15000
+        )
+        {
+            const String relPath = req.path();
+            if (relPath.isEmpty() || !relPath.startsWith("/") || HttpDetail::hasUnsafePathSegment(relPath.view()))
+                return socket.write(HttpResponse::notFound("404 Not Found").serialize(closeConnection), ioTimeoutMs) >= 0;
+
+            String baseRoot = rootDir;
+            while (baseRoot.size() > 1 && baseRoot.endsWith("/"))
+                baseRoot = baseRoot.left(baseRoot.size() - 1);
+
+            String candidate = baseRoot + relPath;
+            const FileInfo info(candidate);
+            if (info.isDir())
+            {
+                if (!candidate.endsWith("/"))
+                    candidate += "/";
+                bool foundIndex = false;
+                for (const auto& idx : indexFiles)
+                {
+                    if (FileInfo(candidate + idx).isFile())
+                    {
+                        candidate += idx;
+                        foundIndex = true;
+                        break;
+                    }
+                }
+                if (!foundIndex)
+                    return socket.write(HttpResponse::notFound("404 Not Found").serialize(closeConnection), ioTimeoutMs) >= 0;
+            }
+            else if (!info.isFile())
+            {
+                return socket.write(HttpResponse::notFound("404 Not Found").serialize(closeConnection), ioTimeoutMs) >= 0;
+            }
+            return serveFile(req, socket, candidate, {}, closeConnection, ioTimeoutMs);
         }
 
         bool listen(const HostAddress& address = HostAddress::Any, uint16 port = 8080, int backlog = 128)
@@ -1367,6 +1654,26 @@ namespace Kite
                 return;
             }
 
+            if (!hasMatchedRoute)
+            {
+                RawHandler fallbackRaw;
+                {
+                    MutexLocker lock(routesMutex);
+                    fallbackRaw = rawNotFoundHandler;
+                }
+                if (fallbackRaw)
+                {
+                    try
+                    {
+                        fallbackRaw(req, socket);
+                    }
+                    catch (...)
+                    {
+                    }
+                    return;
+                }
+            }
+
             HttpResponse response = dispatchResolvedRequest(req, hasMatchedRoute, matchedHandler);
             const bool keepAlive = clientRequestedKeepAlive && !clientRequestedClose && running.load() &&
                                    (reqIdx + 1 < kMaxKeepAliveRequests);
@@ -1538,6 +1845,7 @@ namespace Kite
         Mutex routesMutex;
         List<RouteEntry> routes;
         Handler notFoundHandler;
+        RawHandler rawNotFoundHandler;
 
         AtomicBool running{false};
         Thread::Ptr acceptThread;

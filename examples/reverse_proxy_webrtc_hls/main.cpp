@@ -36,44 +36,6 @@ namespace
 #endif
         return snap;
     }
-
-    HttpResponse serveStaticTryFiles(const HttpRequest& req, const String& webRoot)
-    {
-        // Ochrona przed wyjściem poza katalog root (path traversal)
-        String relPath = req.path();
-        if (relPath.isEmpty() or not relPath.startsWith("/") or relPath.contains(".."))
-            return HttpResponse::notFound("404 Not Found");
-
-        String candidate = webRoot + relPath;
-        const FileInfo info(candidate);
-        if (info.isDir())
-        {
-            if (not candidate.endsWith("/"))
-                candidate += "/";
-
-            const StringList indexFiles = {"index.html", "index.htm", "index.nginx-debian.html"};
-            bool foundIndex = false;
-            for (const auto& idx : indexFiles)
-            {
-                if (FileInfo(candidate + idx).isFile())
-                {
-                    candidate += idx;
-                    foundIndex = true;
-                    break;
-                }
-            }
-            if (not foundIndex)
-                return HttpResponse::notFound("404 Not Found");
-        }
-        else if (not info.isFile())
-        {
-            return HttpResponse::notFound("404 Not Found");
-        }
-
-        const ByteArray content = File::readBytes(candidate);
-        const String mime = MimeDatabase().mimeTypeForFile(candidate).name();
-        return HttpResponse(200, content, mime.isEmpty() ? String("application/octet-stream") : mime);
-    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -144,15 +106,15 @@ int main(int argc, char** argv)
         println("[proxy] {} {} -> {} [HTTP {}]", method, clientPath, upstreamTarget, status);
     });
 
-    auto staticFallback = [webRoot](const HttpRequest& req) -> HttpResponse
+    auto staticRawFallback = [webRoot](const HttpRequest& req, TcpSocket& socket)
     {
-        return serveStaticTryFiles(req, webRoot);
+        HttpServer::serveStaticDirectory(req, socket, webRoot);
     };
 
     if (hasSsl)
     {
         proxy.attachTo(httpsServer);
-        httpsServer.setNotFoundHandler(staticFallback);
+        httpsServer.setRawNotFoundHandler(staticRawFallback);
         if (not httpsServer.listenSsl(HostAddress::Any, sslPort, sslCert, sslKey))
         {
             eprintln("Failed to listen HTTPS on port {}: {}", sslPort, httpsServer.errorString());
@@ -179,7 +141,7 @@ int main(int argc, char** argv)
     else
     {
         proxy.attachTo(server);
-        server.setNotFoundHandler(staticFallback);
+        server.setRawNotFoundHandler(staticRawFallback);
     }
 
     if (not server.listen(HostAddress::Any, listenPort))
