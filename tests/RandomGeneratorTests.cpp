@@ -459,6 +459,49 @@ namespace
     }
 } // namespace
 
+    void testAes256CtrConvenienceWrapper()
+    {
+        using Kite::Aes256Ctr;
+
+        ByteArray key32(32, static_cast<uint8>(0x5Au));
+        for (sizetype i = 0; i < key32.size(); ++i)
+            key32[i] = static_cast<uint8>(0x10u + i);
+
+        // Invalid key sizes rejected
+        Aes256Ctr invalidShort(ByteArray("short"), 0);
+        CHECK(!invalidShort.isValid());
+        CHECK(invalidShort.process(ByteArrayView("hello")).isEmpty());
+        CHECK(Aes256Ctr::encrypt(ByteArrayView("hello"), ByteArray("16-byte-key-only")).isEmpty());
+
+        // Valid round-trip (encrypt == decrypt in CTR mode)
+        const ByteArray plain("Kite::Aes256Ctr header-only stream cipher test payload!");
+        const ByteArray cipherText = Aes256Ctr::encrypt(plain, key32, 3);
+        CHECK(cipherText.size() == plain.size());
+        CHECK(cipherText != plain);
+        const ByteArray decrypted = Aes256Ctr::decrypt(cipherText, key32, 3);
+        CHECK(decrypted == plain);
+
+        // Different initialCounter produces different keystream
+        const ByteArray cipherOtherCtr = Aes256Ctr::encrypt(plain, key32, 4);
+        CHECK(cipherOtherCtr != cipherText);
+
+        // Chunked streaming + discard parity
+        Aes256Ctr streamEnc(key32, 0);
+        CHECK(streamEnc.isValid());
+        streamEnc.discard(32); // 2 blocks = counter 2
+        ByteArray part1 = streamEnc.process(ByteArrayView(plain).first(17));
+        ByteArray part2 = streamEnc.process(ByteArrayView(plain).sliced(17));
+        CHECK(ByteArrayView(plain).last(8) == "payload!");
+        CHECK(plain.first(4) == ByteArray("Kite"));
+        CHECK(plain.last(8) == ByteArray("payload!"));
+        CHECK(String("Kite::Aes256Ctr").first(4) == "Kite");
+        CHECK(String("Kite::Aes256Ctr").last(3) == "Ctr");
+        CHECK(StringView("Kite::Aes256Ctr").first(4) == "Kite");
+        CHECK(StringView("Kite::Aes256Ctr").last(3) == "Ctr");
+        ByteArray combined = part1 + part2;
+        CHECK(combined == Aes256Ctr::encrypt(plain, key32, 2));
+    }
+
 int main()
 {
     testRandomGeneratorConstructorsAndSeeding();
@@ -467,5 +510,6 @@ int main()
     testXorWithAndXorBytes();
     testDiscardAndSoftwareEngineConsistency();
     testQtRandomGeneratorCompatibilityAndApi();
+    testAes256CtrConvenienceWrapper();
     return 0;
 }

@@ -324,6 +324,8 @@ namespace Kite
             constexpr auto trimmed() const { return chain([](const auto& x) { return x.trimmed(); }); }
             constexpr auto left(std::size_t n) const { return chain([n](const auto& x) { return x.left(n); }); }
             constexpr auto right(std::size_t n) const { return chain([n](const auto& x) { return x.right(n); }); }
+            constexpr auto first(std::size_t n) const { return chain([n](const auto& x) { return x.first(n); }); }
+            constexpr auto last(std::size_t n) const { return chain([n](const auto& x) { return x.last(n); }); }
             constexpr auto mid(std::size_t pos, std::size_t len = static_cast<std::size_t>(-1)) const
             {
                 return chain([pos, len](const auto& x) { return x.mid(pos, len); });
@@ -4235,6 +4237,8 @@ namespace Kite
         constexpr auto trimmed() const { return selfProj().trimmed(); }
         constexpr auto left(std::size_t n) const { return selfProj().left(n); }
         constexpr auto right(std::size_t n) const { return selfProj().right(n); }
+        constexpr auto first(std::size_t n) const { return selfProj().first(n); }
+        constexpr auto last(std::size_t n) const { return selfProj().last(n); }
         constexpr auto mid(std::size_t pos, std::size_t len = static_cast<std::size_t>(-1)) const
         {
             return selfProj().mid(pos, len);

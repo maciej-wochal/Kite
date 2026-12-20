@@ -522,6 +522,7 @@ target_link_libraries(my_app PRIVATE Kite::Kite)
 
 #### Available CMake Options
 
+* `KITE_BUILD_COMPILED` (`OFF`) — Compiles heavy modules (`Compression`, `Archive`, `Sql`, `SslSocket`, `Crypto`) into static libraries (`KITE_COMPILED_LIB`), speeding up rebuilds and keeping third-party headers (`OpenSSL`, `zlib`, `libarchive`, SQL drivers) isolated from consumer code.
 * `KITE_ENABLE_SSL` (`ON`) — Enables OpenSSL (`SslSocket`, HTTPS in `HttpServer`, TLS in `SmtpClient`, `Crypto`).
 * `KITE_ENABLE_ZLIB` (`ON`) — Enables `ZLIB::ZLIB` acceleration for `Compression` and `Archive`.
 * `KITE_ENABLE_LIBARCHIVE` (`ON`) — Enables `LibArchive::LibArchive` support in `Archive` (RAR/RAR5, 7z, ZIP64, TAR.XZ, TAR.BZ2, ISO, CAB).
@@ -550,6 +551,7 @@ cmake -S . -B build \
 ```qmake
 include(path/to/Kite/Kite.pri)
 
+CONFIG += kite_compiled   # Compile heavy modules as separate translation units (defines KITE_COMPILED_LIB)
 CONFIG += kite_ssl        # OpenSSL (-lssl -lcrypto)
 CONFIG += kite_zlib       # zlib (-lz)
 CONFIG += kite_libarchive # libarchive (-larchive)
@@ -607,6 +609,8 @@ CONFIG += kite_opencv     # Optional <Kite/OpenCV.h> helpers
 | `Kite/Network.h` | `Kite.h` | `TcpSocket`, `TcpServer`, `UdpSocket`, `SslSocket` | IPv4/IPv6 sockets and OpenSSL TLS sockets with `CancelToken` support. |
 | `Kite/HttpClient.h` | `Kite.h` | `HttpClient`, `HttpSession`, `Get`, `Post`, `Put`, `Patch`, `Delete` | Declarative HTTP/HTTPS client with connection pooling, multipart uploads, cookies, retries, and progress callbacks. |
 | `Kite/HttpServer.h` | `Kite.h` | `HttpServer`, `HttpRequest`, `HttpResponse` | Multi-threaded HTTP/HTTPS server with path parameters, body size limits, and per-route timeouts. |
+| `Kite/HttpProxy.h` / `HttpSecurity.h` | `Kite.h` | `HttpProxy`, `UpstreamGroup`, `AccessControlList`, `LeakyBucketRateLimiter`, `HtpasswdVerifier`, `JwtVerifier` | Reverse proxy with upstream health checks, CIDR ACLs, leaky-bucket rate limiting, Basic/JWT auth, and `X-Forwarded-*` headers. |
+| `Kite/WebServer.h` | `Kite.h` | `WebServer`, `WebServerConfig`, `WebServerVirtualHost` | Config-driven HTTP/HTTPS web server & reverse proxy supporting virtual hosts, `upstream` pools, `map`, TLS SNI, Basic/JWT auth, access logs, and live hot-reload. |
 | `Kite/WebSocket.h` | `Kite.h` | `WebSocket`, `WebSocketServer`, `MqttClient` | RFC 6455 WebSocket client/server and MQTT 3.1.1 client with auto-reconnect and topic wildcards. |
 | `Kite/SmtpClient.h` | `Kite.h` | `SmtpClient`, `SendMail`, `MailMessage` | SMTP client with STARTTLS / SMTPS, PLAIN/LOGIN authentication, HTML bodies, and attachments. |
 | `Kite/Crypto.h` | `Kite.h` | `Hash`, `Cipher`, `PublicKey`, `PrivateKey` | OpenSSL cryptography (`SHA-256/512`, `HMAC`, `AES-256-GCM`, `ChaCha20-Poly1305`, `PBKDF2`, `RSA-OAEP/PSS`). |

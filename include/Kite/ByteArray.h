@@ -683,6 +683,16 @@ namespace Kite
             return result;
         }
 
+        ByteArray first(std::size_t count) const
+        {
+            return left(count);
+        }
+
+        ByteArray last(std::size_t count) const
+        {
+            return right(count);
+        }
+
         ByteArray mid(std::size_t pos, std::size_t count = npos) const
         {
             if (pos >= m_data.size())
@@ -1516,6 +1526,16 @@ namespace Kite
         constexpr ByteArrayView right(sizetype n) const noexcept
         {
             return (n >= m_sv.size()) ? *this : ByteArrayView(m_sv.substr(m_sv.size() - n));
+        }
+
+        constexpr ByteArrayView first(sizetype n) const noexcept
+        {
+            return left(n);
+        }
+
+        constexpr ByteArrayView last(sizetype n) const noexcept
+        {
+            return right(n);
         }
 
         constexpr ByteArrayView chopped(sizetype n) const noexcept

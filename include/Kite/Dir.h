@@ -1329,6 +1329,8 @@ namespace Kite
 
         auto skip(sizetype n) const { return DirEntryRange<Pred, StopPred, SkipPred>(rootPath, nameFilters, entryFilters, iterFlags, pred, stopPred, skipPred, limitCount, skipCount + n); }
         auto limit(sizetype n) const { return DirEntryRange<Pred, StopPred, SkipPred>(rootPath, nameFilters, entryFilters, iterFlags, pred, stopPred, skipPred, n < limitCount ? n : limitCount, skipCount); }
+        auto first(sizetype n) const { return limit(n); }
+        auto skipFirst(sizetype n) const { return skip(n); }
 
         template <typename Fn> auto inspect(Fn fn) const
         {

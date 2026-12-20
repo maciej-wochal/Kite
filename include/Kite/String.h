@@ -1322,6 +1322,16 @@ namespace Kite
             return m_data.substr(m_data.size() > count ? m_data.size() - count : 0);
         }
 
+        String first(size_t count) const
+        {
+            return left(count);
+        }
+
+        String last(size_t count) const
+        {
+            return right(count);
+        }
+
         String mid(size_t pos, size_t count = std::string::npos) const
         {
             if (pos >= m_data.size())
@@ -2195,6 +2205,16 @@ namespace Kite
                 return StringView(sv.substr(prefix.size()));
             }
 
+            constexpr StringView first(sizetype charCount) const noexcept
+            {
+                return left(charCount);
+            }
+
+            constexpr StringView last(sizetype charCount) const noexcept
+            {
+                return right(charCount);
+            }
+
             constexpr StringView sliced(sizetype charPos, sizetype charCount = npos) const noexcept
             {
                 const sizetype total = count();
@@ -2297,6 +2317,16 @@ namespace Kite
         constexpr StringView right(sizetype n) const noexcept
         {
             return (n >= sv.size()) ? *this : StringView(sv.substr(sv.size() - n));
+        }
+
+        constexpr StringView first(sizetype n) const noexcept
+        {
+            return left(n);
+        }
+
+        constexpr StringView last(sizetype n) const noexcept
+        {
+            return right(n);
         }
 
         constexpr StringView chopped(sizetype n) const noexcept
