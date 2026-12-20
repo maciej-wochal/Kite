@@ -78,12 +78,20 @@ namespace Kite
         bool failoverOnError = true;
         /// @brief Additional or overridden upstream request headers (nginx proxy_set_header).
         KeyValueList extraHeaders{};
+        /// @brief Optional request-time dynamic header resolver (used by WebServerConfig variable expansion).
+        std::function<KeyValueList(const HttpRequest&, bool isHttps)> dynamicHeaders{};
+        /// @brief Optional response-time dynamic header resolver (nginx add_header / CORS headers).
+        std::function<KeyValueList(const HttpRequest&, bool isHttps, int statusCode)> dynamicResponseHeaders{};
         /// @brief Optional per-route CIDR ACL rules (first-match semantics).
         List<Pair<AccessControlList::Action, String>> aclRules{};
         /// @brief Optional per-route rate limit in requests/sec (<= 0 disables).
         double rateLimitPerSecond = 0.0;
         /// @brief Burst capacity for per-route leaky bucket rate limiter.
         double rateLimitBurst = 0.0;
+        /// @brief Optional per-route authentication guard (populates outChallenge on failure).
+        std::function<bool(const HttpRequest&, HttpResponse* outChallenge)> routeAuthGuard{};
+        /// @brief Optional per-route completion observer for access logging (statusCode, bytesSent, elapsedSeconds).
+        std::function<void(const HttpRequest&, int statusCode, uint64 bytesSent, double elapsedSeconds)> onRequestCompleted{};
     };
 
     namespace HttpProxyDetail
@@ -916,6 +924,14 @@ namespace Kite
             const String origHost = req.header("Host");
             outReq += "Host: " + (rule.options.preserveHost && !origHost.isEmpty() ? origHost : defaultHost) + "\r\n";
 
+            KeyValueList resolvedExtras = rule.options.extraHeaders;
+            if (rule.options.dynamicHeaders)
+            {
+                const KeyValueList dyn = rule.options.dynamicHeaders(req, clientSocket.isEncrypted());
+                for (const auto& d : dyn)
+                    resolvedExtras.emplace_back(d.first, d.second);
+            }
+
             String existingForwardedFor;
             for (const auto& kv : req.headers())
             {
@@ -930,7 +946,7 @@ namespace Kite
                 if (HttpProxyDetail::isHopByHopHeader(kv.first.view()))
                     continue;
                 bool overridden = false;
-                for (const auto& extra : rule.options.extraHeaders)
+                for (const auto& extra : resolvedExtras)
                 {
                     if (HttpDetail::equalsIgnoreCase(extra.first.view(), kv.first.view()))
                     {
@@ -942,7 +958,7 @@ namespace Kite
                     outReq += kv.first + ": " + kv.second + "\r\n";
             }
 
-            for (const auto& extra : rule.options.extraHeaders)
+            for (const auto& extra : resolvedExtras)
             {
                 if (!extra.first.isEmpty() && !extra.second.isEmpty())
                     outReq += extra.first + ": " + extra.second + "\r\n";
@@ -1077,14 +1093,41 @@ namespace Kite
 
         void forwardRequest(const HttpRequest& req, TcpSocket& clientSocket, const RouteRule& rule)
         {
+            ElapsedTimer reqTimer;
+            reqTimer.start();
+            int loggedStatus = 502;
+            uint64 loggedBytes = 0;
+            bool skipScopeLog = false;
+            struct CompletionGuard
+            {
+                const RouteRule& ruleRef;
+                const HttpRequest& reqRef;
+                ElapsedTimer& timerRef;
+                int& statusRef;
+                uint64& bytesRef;
+                bool& skipRef;
+                ~CompletionGuard()
+                {
+                    if (!skipRef && ruleRef.options.onRequestCompleted)
+                    {
+                        const double elapsedSec = static_cast<double>(timerRef.elapsed()) / 1000.0;
+                        ruleRef.options.onRequestCompleted(reqRef, statusRef, bytesRef, elapsedSec);
+                    }
+                }
+            } completionGuard{rule, req, reqTimer, loggedStatus, loggedBytes, skipScopeLog};
+
             const String clientIpStr = req.peerAddress().toString();
             if (!globalAcl.isEmpty() && !globalAcl.isAllowed(clientIpStr.view()))
             {
+                loggedStatus = 403;
+                loggedBytes = 9;
                 clientSocket.write(HttpResponse(403, "Forbidden").serialize(true));
                 return;
             }
             if (rule.routeAcl && !rule.routeAcl->isEmpty() && !rule.routeAcl->isAllowed(clientIpStr.view()))
             {
+                loggedStatus = 403;
+                loggedBytes = 9;
                 clientSocket.write(HttpResponse(403, "Forbidden").serialize(true));
                 return;
             }
@@ -1100,6 +1143,8 @@ namespace Kite
             int retryAfter = 0;
             if (globalLimiterCopy && !globalLimiterCopy->allow(clientIpStr.view(), &retryAfter))
             {
+                loggedStatus = 429;
+                loggedBytes = 17;
                 HttpResponse resp(429, "Too Many Requests");
                 resp.setHeader("Retry-After", String::number(retryAfter));
                 clientSocket.write(resp.serialize(true));
@@ -1107,6 +1152,8 @@ namespace Kite
             }
             if (rule.routeLimiter && !rule.routeLimiter->allow(clientIpStr.view(), &retryAfter))
             {
+                loggedStatus = 429;
+                loggedBytes = 17;
                 HttpResponse resp(429, "Too Many Requests");
                 resp.setHeader("Retry-After", String::number(retryAfter));
                 clientSocket.write(resp.serialize(true));
@@ -1115,8 +1162,22 @@ namespace Kite
 
             if (guardCopy && !guardCopy(req))
             {
-                clientSocket.write(HttpResponse(401, "Unauthorized").serialize(true));
+                loggedStatus = 401;
+                loggedBytes = 12;
+                HttpResponse unauth(401, "Unauthorized");
+                clientSocket.write(unauth.serialize(true));
                 return;
+            }
+            if (rule.options.routeAuthGuard)
+            {
+                HttpResponse challenge(401, "Unauthorized");
+                if (!rule.options.routeAuthGuard(req, &challenge))
+                {
+                    loggedStatus = challenge.statusCode();
+                    loggedBytes = challenge.body().size();
+                    clientSocket.write(challenge.serialize(true));
+                    return;
+                }
             }
 
             clientSocket.setReadBufferSize(65536);
@@ -1262,6 +1323,18 @@ namespace Kite
                 {
                     respHeaderBlock += line.toString();
                 }
+            }
+
+            loggedStatus = statusCode;
+            if (hasContentLength)
+                loggedBytes = contentLength;
+
+            if (rule.options.dynamicResponseHeaders)
+            {
+                const KeyValueList respExtra =
+                    rule.options.dynamicResponseHeaders(req, clientSocket.isEncrypted(), statusCode);
+                for (const auto& h : respExtra)
+                    respHeaderBlock += h.first + ": " + h.second + "\r\n";
             }
 
             AccessLogger loggerCopy;

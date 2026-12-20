@@ -43,6 +43,11 @@ int main(int argc, char** argv)
     CommandLineParser cli;
     cli.setApplicationDescription("Kite full nginx replacement: static root + /index.html, /api/, /webrtc/, /hls/, /player/.");
     cli.addHelpOption();
+    cli.option("-c,--config", "Optional path to kite-edge.conf (enables FileSystemWatcher auto-reload + SIGHUP/systemctl reload).", "");
+    cli.option("--test-config", "Validate the specified configuration file (syntax, includes, TLS paths) and exit (0 = ok, 1 = error).", "");
+    cli.option("--test-include", "Validate a staged include .tmp file in context of --config and --target-include, then exit.", "");
+    cli.option("--target-include", "Target include file path being replaced when using --test-include.", "");
+    cli.flag("--no-auto-reload", "Disable automatic FileSystemWatcher reload (reload only via SIGHUP / systemctl reload).");
     cli.option("-p,--port", "Public HTTP listen port (default: 40000).", "40000");
     cli.option("--ssl-port", "Public HTTPS listen port when --ssl-cert and --ssl-key are set (default: 40443).", "40443");
     cli.option("--ssl-cert", "Path to PEM certificate chain (e.g. Certbot fullchain.pem).", "");
@@ -57,6 +62,140 @@ int main(int argc, char** argv)
 
     if (not cli.parse(argc, argv))
         return 1;
+
+    const String testIncludePath = cli.value("test-include");
+    if (not testIncludePath.isEmpty())
+    {
+        const String mainCfg = cli.value("config");
+        const String targetInc = cli.value("target-include");
+        if (mainCfg.isEmpty() or targetInc.isEmpty())
+        {
+            eprintln("kite-edge: --test-include requires --config <main.conf> and --target-include <target.conf>");
+            return 1;
+        }
+        String err;
+        if (not WebServerConfig::validateIncludeFile(mainCfg, targetInc, testIncludePath, &err))
+        {
+            eprintln("kite-edge: include snippet {} test failed: {}", testIncludePath, err);
+            return 1;
+        }
+        println("kite-edge: include snippet {} test is ok", testIncludePath);
+        return 0;
+    }
+
+    const String testConfigPath = cli.value("test-config");
+    if (not testConfigPath.isEmpty())
+    {
+        String err;
+        if (not WebServerConfig::validateFile(testConfigPath, &err))
+        {
+            eprintln("kite-edge: configuration file {} test failed: {}", testConfigPath, err);
+            return 1;
+        }
+        println("kite-edge: configuration file {} syntax is ok", testConfigPath);
+        return 0;
+    }
+
+    const String configPath = cli.value("config");
+    if (not configPath.isEmpty())
+    {
+        const bool enableWatcher = not cli.isSet("no-auto-reload");
+        WebServerConfig probeCfg;
+        if (not probeCfg.loadFromFile(configPath))
+        {
+            eprintln("Failed to parse {}: {}", configPath, probeCfg.errorString());
+            return 1;
+        }
+        if (probeCfg.servers.isEmpty())
+        {
+            eprintln("No 'server {{ ... }}' blocks found in {}", configPath);
+            return 1;
+        }
+
+        const int64 rawThreads = cli.intValue("threads", 64);
+        const sizetype threadCount = static_cast<sizetype>(rawThreads > 0 ? rawThreads : 1);
+        const bool hasPortOverride = cli.isSet("port");
+        const uint16 overridePort = static_cast<uint16>(cli.intValue("port", 40000));
+
+        List<uint16> boundPorts;
+        List<std::unique_ptr<WebServer>> edges;
+        for (sizetype idx = 0; idx < probeCfg.servers.size(); ++idx)
+        {
+            const auto& srvCfg = probeCfg.servers[idx];
+            bool wantsSsl = false;
+            uint16 bindPort = hasPortOverride ? overridePort : 80;
+            if (not srvCfg.listens.isEmpty())
+            {
+                wantsSsl = srvCfg.listens[0].ssl;
+                if (not hasPortOverride)
+                    bindPort = srvCfg.listens[0].port;
+            }
+            if (boundPorts.contains(bindPort))
+                continue;
+            boundPorts.append(bindPort);
+
+            auto edge = std::make_unique<WebServer>();
+            edge->httpServer().setThreadPoolSize(threadCount);
+            edge->onReloaded([bindPort, configPath](bool ok, const String& err) {
+                if (ok)
+                    println("[reload] listener :{} reloaded all vhosts from {} & TLS SNI certificates", bindPort, configPath);
+                else
+                    eprintln("[reload] listener :{} failed (keeping active config): {}", bindPort, err);
+            });
+            if (not edge->loadAllFromFile(configPath))
+            {
+                eprintln("Failed to apply vhosts from {}: {}", configPath, edge->errorString());
+                return 1;
+            }
+            if (enableWatcher)
+                edge->enableAutoReload(true, 150);
+            edge->enableSignalReload(true);
+
+            String defaultCert = srvCfg.sslCertificate;
+            String defaultKey = srvCfg.sslCertificateKey;
+            if (wantsSsl and (defaultCert.isEmpty() or defaultKey.isEmpty()))
+            {
+                for (const auto& s : edge->configuration().servers)
+                {
+                    if (not s.sslCertificate.isEmpty() and not s.sslCertificateKey.isEmpty())
+                    {
+                        defaultCert = s.sslCertificate;
+                        defaultKey = s.sslCertificateKey;
+                        break;
+                    }
+                }
+            }
+
+            if (wantsSsl and not defaultCert.isEmpty() and not defaultKey.isEmpty())
+            {
+                if (not edge->listenSsl(HostAddress::Any, bindPort, defaultCert, defaultKey))
+                {
+                    eprintln("Failed to listen HTTPS on port {}: {}", bindPort, edge->httpServer().errorString());
+                    return 1;
+                }
+                println("Kite Edge Server listening on https://0.0.0.0:{} (SNI + server_name vhosts)", edge->serverPort());
+            }
+            else
+            {
+                if (not edge->listen(HostAddress::Any, bindPort))
+                {
+                    eprintln("Failed to listen HTTP on port {}: {}", bindPort, edge->httpServer().errorString());
+                    return 1;
+                }
+                println("Kite Edge Server listening on http://0.0.0.0:{} (server_name vhosts)", edge->serverPort());
+            }
+            edges.append(std::move(edge));
+        }
+
+        println(
+            "FileSystemWatcher auto-reload: {}, SIGHUP (systemctl reload): on for {}",
+            enableWatcher ? "on" : "off",
+            configPath
+        );
+        while (not edges.isEmpty() and edges[0]->httpServer().isListening())
+            Thread::msleep(250);
+        return 0;
+    }
 
     const uint16 listenPort = static_cast<uint16>(cli.intValue("port", 40000));
     const uint16 sslPort = static_cast<uint16>(cli.intValue("ssl-port", 40443));

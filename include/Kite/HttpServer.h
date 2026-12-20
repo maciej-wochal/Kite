@@ -1104,6 +1104,14 @@ namespace Kite
             addRawRoute(std::move(methods), std::move(patterns), std::move(handler), policy);
         }
 
+        void clearRoutes()
+        {
+            MutexLocker lock(routesMutex);
+            routes.clear();
+            notFoundHandler = nullptr;
+            rawNotFoundHandler = nullptr;
+        }
+
         template <typename... Args, std::enable_if_t<HttpDetail::AreRouteArgsV<Args...>, int> = 0>
         void route(StringList methods, StringList patterns, Args&&... args)
         {
@@ -1122,13 +1130,57 @@ namespace Kite
             rawNotFoundHandler = std::move(handler);
         }
 
+        /// @brief Dispatches an already-parsed HttpRequest against this server's routes and writes the response to socket.
+        void dispatchRequest(HttpRequest& req, TcpSocket& socket)
+        {
+            Handler matchedHandler;
+            RawHandler matchedRawHandler;
+            RoutePolicy routePolicy;
+            const bool hasMatchedRoute = resolveRoute(req, matchedHandler, matchedRawHandler, routePolicy);
+            if (hasMatchedRoute && matchedRawHandler)
+            {
+                try
+                {
+                    matchedRawHandler(req, socket);
+                }
+                catch (...)
+                {
+                }
+                return;
+            }
+
+            HttpResponse response = dispatchResolvedRequest(req, hasMatchedRoute, matchedHandler);
+            if (gzipEnabled.load() && !HttpDetail::equalsIgnoreCase(req.method().view(), "HEAD") &&
+                response.statusCode() == 200 && response.header("Content-Encoding").isEmpty() &&
+                response.header("Content-Range").isEmpty())
+            {
+                const sizetype minLen = gzipMinLength.load();
+                const sizetype bodyLen = response.body().size();
+                constexpr sizetype kMaxAutoGzipBytes = 4u * 1024u * 1024u;
+                if (bodyLen >= minLen && bodyLen <= kMaxAutoGzipBytes &&
+                    HttpDetail::isCompressibleContentType(response.header("Content-Type").view()) &&
+                    HttpDetail::acceptsGzipEncoding(req.header("Accept-Encoding").view()))
+                {
+                    ByteArray gz = Kite::compress(response.body().view(), CompressionFormat::Gzip);
+                    if (!gz.isEmpty() && gz.size() < bodyLen)
+                    {
+                        response.setBody(std::move(gz));
+                        response.setHeader("Content-Encoding", "gzip");
+                        response.setHeader("Vary", HttpDetail::mergeVaryAcceptEncoding(response.header("Vary").view()));
+                    }
+                }
+            }
+            socket.write(response.serialize(true));
+        }
+
         static bool serveFile(
             const HttpRequest& req,
             TcpSocket& socket,
             const String& filePath,
             StringView contentType = {},
             bool closeConnection = true,
-            int ioTimeoutMs = 15000
+            int ioTimeoutMs = 15000,
+            const KeyValueList& extraHeaders = {}
         )
         {
             const bool isGet = HttpDetail::equalsIgnoreCase(req.method().view(), "GET");
@@ -1218,6 +1270,8 @@ namespace Kite
                        String::number(static_cast<uint64>(rangeEnd)) + "/" +
                        String::number(static_cast<uint64>(fileSize)) + "\r\n";
             }
+            for (const auto& h : extraHeaders)
+                hdr += h.first + ": " + h.second + "\r\n";
             hdr += closeConnection ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n";
 
             if (socket.write(hdr.view(), ioTimeoutMs) < 0)
@@ -1244,7 +1298,8 @@ namespace Kite
             const String& rootDir,
             const StringList& indexFiles = {"index.html", "index.htm", "index.nginx-debian.html"},
             bool closeConnection = true,
-            int ioTimeoutMs = 15000
+            int ioTimeoutMs = 15000,
+            const KeyValueList& extraHeaders = {}
         )
         {
             const String relPath = req.path();
@@ -1278,8 +1333,22 @@ namespace Kite
             {
                 return socket.write(HttpResponse::notFound("404 Not Found").serialize(closeConnection), ioTimeoutMs) >= 0;
             }
-            return serveFile(req, socket, candidate, {}, closeConnection, ioTimeoutMs);
+            return serveFile(req, socket, candidate, {}, closeConnection, ioTimeoutMs, extraHeaders);
         }
+
+#ifdef KITE_ENABLE_SSL
+        void setSniCertificates(List<SslSocket::SniCertificateEntry> entries)
+        {
+            MutexLocker lock(sniMutex);
+            sniCertificates = std::move(entries);
+        }
+
+        void clearSniCertificates()
+        {
+            MutexLocker lock(sniMutex);
+            sniCertificates.clear();
+        }
+#endif
 
         bool listen(const HostAddress& address = HostAddress::Any, uint16 port = 8080, int backlog = 128)
         {
@@ -1398,6 +1467,11 @@ namespace Kite
                 SslSocket sslClient(clientFd);
                 sslClient.setLocalCertificate(certFile);
                 sslClient.setPrivateKey(keyFile);
+                {
+                    MutexLocker lock(sniMutex);
+                    if (!sniCertificates.isEmpty())
+                        sslClient.setSniCertificates(sniCertificates);
+                }
                 if (!sslClient.startServerEncryption(5000))
                 {
                     sslClient.abort();
@@ -1962,6 +2036,10 @@ namespace Kite
         String certFile;
         String keyFile;
         String lastSslError;
+#ifdef KITE_ENABLE_SSL
+        mutable Mutex sniMutex;
+        List<SslSocket::SniCertificateEntry> sniCertificates;
+#endif
 
         mutable Mutex lifecycleMutex;
         Mutex routesMutex;

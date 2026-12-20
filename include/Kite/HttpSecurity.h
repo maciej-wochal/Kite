@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "ByteArray.h"
 #include "Containers.h"
+#include "DateTime.h"
+#include "File.h"
+#include "Json.h"
 #include "Network.h"
 #include "String.h"
 #include "Thread.h"
 #include "Timer.h"
+
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
+
+#ifdef KITE_ENABLE_SSL
+#include "Crypto.h"
+#endif
 
 namespace Kite
 {
@@ -296,4 +308,627 @@ namespace Kite
         double capacity = 40.0;
         HashMap<String, Bucket> buckets;
     };
+
+#ifdef KITE_ENABLE_SSL
+    /// @brief Verifies HTTP Basic credentials against an nginx-compatible .htpasswd file using constant-time comparison.
+    class HtpasswdVerifier
+    {
+    public:
+        void clear()
+        {
+            MutexLocker lock(mutex);
+            entries.clear();
+        }
+
+        bool loadFromFile(StringView filePath)
+        {
+            File f(filePath);
+            if (!f.open(File::ReadOnly))
+                return false;
+            String raw;
+            f.readAll(raw);
+            f.close();
+            const bool ok = parseContent(raw.view());
+            CryptoDetail::cleanseString(raw);
+            return ok;
+        }
+
+        bool parseContent(StringView content)
+        {
+            HashMap<String, String> parsed;
+            sizetype start = 0;
+            while (start <= content.size())
+            {
+                const sizetype nl = content.indexOf('\n', start);
+                StringView line = (nl == StringView::npos) ? content.sliced(start) : content.sliced(start, nl - start);
+                line = line.trimmed();
+                if (!line.isEmpty() && !line.startsWith("#"))
+                {
+                    const auto colon = line.splitOnce(':');
+                    if (colon && !colon.first.trimmed().isEmpty() && !colon.second.trimmed().isEmpty())
+                        parsed.insert(colon.first.trimmed().toString(), colon.second.trimmed().toString());
+                }
+                if (nl == StringView::npos)
+                    break;
+                start = nl + 1;
+            }
+            MutexLocker lock(mutex);
+            entries = std::move(parsed);
+            return !entries.isEmpty();
+        }
+
+        bool isEmpty() const
+        {
+            MutexLocker lock(mutex);
+            return entries.isEmpty();
+        }
+
+        bool verifyCredentials(StringView username, StringView password) const
+        {
+            String storedHash;
+            {
+                MutexLocker lock(mutex);
+                auto it = entries.find(username.toString());
+                if (it == entries.end())
+                    return false;
+                storedHash = it->second;
+            }
+            return verifyStoredPassword(password, storedHash.view());
+        }
+
+        bool verifyAuthorizationHeader(StringView authHeader, String* outUsername = nullptr) const
+        {
+            const StringView trimmed = authHeader.trimmed();
+            if (trimmed.size() < 7 || !startsWithIgnoreCase(trimmed, "Basic "))
+                return false;
+
+            const StringView b64Part = trimmed.sliced(6).trimmed();
+            ByteArray decoded = ByteArray::fromBase64(b64Part);
+            if (decoded.isEmpty())
+                return false;
+
+            const StringView pairView = decoded.toStringView();
+            const auto colon = pairView.splitOnce(':');
+            if (!colon || colon.first.isEmpty())
+            {
+                CryptoDetail::cleanseBytes(decoded);
+                return false;
+            }
+
+            const String user = colon.first.toString();
+            const bool ok = verifyCredentials(colon.first, colon.second);
+            CryptoDetail::cleanseBytes(decoded);
+            if (ok && outUsername)
+                *outUsername = user;
+            return ok;
+        }
+
+    private:
+        static bool startsWithIgnoreCase(StringView text, StringView prefix) noexcept
+        {
+            if (text.size() < prefix.size())
+                return false;
+            for (sizetype i = 0; i < prefix.size(); ++i)
+            {
+                char a = text[i];
+                char b = prefix[i];
+                if (a >= 'A' && a <= 'Z')
+                    a = static_cast<char>(a + ('a' - 'A'));
+                if (b >= 'A' && b <= 'Z')
+                    b = static_cast<char>(b + ('a' - 'A'));
+                if (a != b)
+                    return false;
+            }
+            return true;
+        }
+
+        static bool constantTimeEquals(ByteArrayView a, ByteArrayView b) noexcept
+        {
+            if (a.size() != b.size() || a.isEmpty())
+                return false;
+#ifdef KITE_ENABLE_SSL
+            return Crypto::constantTimeEquals(a, b);
+#else
+            volatile unsigned char diff = 0;
+            for (sizetype i = 0; i < a.size(); ++i)
+                diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+            return diff == 0;
+#endif
+        }
+
+        static bool verifyPosixCrypt(StringView password, StringView storedHash) noexcept
+        {
+#if !defined(_WIN32)
+            struct CryptDataCompat
+            {
+                char keysched[16 * 8];
+                char sb0[32768];
+                char sb1[32768];
+                char sb2[32768];
+                char sb3[32768];
+                char crypt_3_buf[14];
+                char current_salt[2];
+                long int current_saltbits;
+                int direction;
+                int initialized;
+            };
+            using CryptRFn = char* (*)(const char*, const char*, void*);
+            static CryptRFn fn = []() -> CryptRFn {
+                void* handle = ::dlopen("libcrypt.so.1", RTLD_LAZY);
+                if (!handle)
+                    handle = ::dlopen("libcrypt.so", RTLD_LAZY);
+                if (!handle)
+                    handle = ::dlopen(nullptr, RTLD_LAZY);
+                if (!handle)
+                    return nullptr;
+                return reinterpret_cast<CryptRFn>(::dlsym(handle, "crypt_r"));
+            }();
+            if (!fn)
+                return false;
+
+            String passStr(password);
+            String saltStr(storedHash);
+            auto buf = std::make_unique<CryptDataCompat>();
+            std::memset(buf.get(), 0, sizeof(CryptDataCompat));
+            const char* out = fn(passStr.c_str(), saltStr.c_str(), buf.get());
+            CryptoDetail::cleanseString(passStr);
+            if (!out)
+                return false;
+            const StringView outView(out);
+            return constantTimeEquals(
+                ByteArrayView(outView.data(), outView.size()),
+                ByteArrayView(storedHash.data(), storedHash.size())
+            );
+#else
+            (void)password;
+            (void)storedHash;
+            return false;
+#endif
+        }
+
+        static bool verifyStoredPassword(StringView password, StringView storedHash)
+        {
+            if (storedHash.startsWith("$2y$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2a$"))
+                return verifyPosixCrypt(password, storedHash);
+
+            if (storedHash.startsWith("{SSHA256}"))
+            {
+                const StringView b64 = storedHash.sliced(9);
+                const ByteArray raw = ByteArray::fromBase64(b64);
+                if (raw.size() <= 32)
+                    return false;
+                const ByteArrayView expectedDigest = raw.view().sliced(0, 32);
+                const ByteArrayView salt = raw.view().sliced(32);
+                Hash h(Hash::Sha256);
+                h.update(password);
+                h.update(salt);
+                const ByteArray computed = h.final();
+                return constantTimeEquals(computed.view(), expectedDigest);
+            }
+
+            if (storedHash.startsWith("{SHA256}"))
+            {
+                const StringView b64 = storedHash.sliced(8);
+                const ByteArray expected = ByteArray::fromBase64(b64);
+                const ByteArray computed = Hash::hash(ByteArrayView(password.data(), password.size()), Hash::Sha256);
+                return constantTimeEquals(computed.view(), expected.view());
+            }
+
+            if (storedHash.startsWith("{SHA}"))
+            {
+                const StringView b64 = storedHash.sliced(5);
+                const ByteArray expected = ByteArray::fromBase64(b64);
+                const ByteArray computed = Hash::hash(ByteArrayView(password.data(), password.size()), Hash::Sha1);
+                return constantTimeEquals(computed.view(), expected.view());
+            }
+
+            return constantTimeEquals(
+                ByteArrayView(password.data(), password.size()),
+                ByteArrayView(storedHash.data(), storedHash.size())
+            );
+        }
+
+        mutable Mutex mutex;
+        HashMap<String, String> entries;
+    };
+
+    enum class JwtAlgorithm
+    {
+        HS256 = 0,
+        RS256,
+        ES256
+    };
+
+    namespace JwtDetail
+    {
+        inline String encodeBase64Url(ByteArrayView raw)
+        {
+            const String b64 = ByteArray(raw).toBase64();
+            String out;
+            out.reserve(b64.size());
+            for (sizetype i = 0; i < b64.size(); ++i)
+            {
+                const char c = b64[i];
+                if (c == '+')
+                    out.append('-');
+                else if (c == '/')
+                    out.append('_');
+                else if (c != '=')
+                    out.append(c);
+            }
+            return out;
+        }
+
+        inline ByteArray decodeBase64Url(StringView b64Url)
+        {
+            String stdB64;
+            stdB64.reserve(b64Url.size() + 4);
+            for (sizetype i = 0; i < b64Url.size(); ++i)
+            {
+                const char c = b64Url[i];
+                if (c == '-')
+                    stdB64.append('+');
+                else if (c == '_')
+                    stdB64.append('/');
+                else
+                    stdB64.append(c);
+            }
+            while ((stdB64.size() % 4) != 0)
+                stdB64.append('=');
+            return ByteArray::fromBase64(stdB64.view());
+        }
+
+        inline ByteArray ecdsaDerToJose(ByteArrayView derSig, sizetype coordSize = 32)
+        {
+            return CryptoDetail::ecdsaDerToJose(derSig, coordSize);
+        }
+
+        inline ByteArray ecdsaJoseToDer(ByteArrayView joseSig, sizetype coordSize = 32)
+        {
+            return CryptoDetail::ecdsaJoseToDer(joseSig, coordSize);
+        }
+    } // namespace JwtDetail
+
+    /// @brief Verifies RFC 7519 Bearer JWT tokens (HS256, RS256, ES256) with strict algorithm enforcement and exp/nbf/iss checks.
+    class JwtVerifier
+    {
+    public:
+        void configure(StringView secretKey, StringView expectedIssuer = {})
+        {
+            MutexLocker lock(mutex);
+            expectedAlg = JwtAlgorithm::HS256;
+            secret = secretKey.toString();
+            publicKey.reset();
+            issuer = expectedIssuer.toString();
+        }
+
+        bool loadSecretFromFile(StringView filePath, StringView expectedIssuer = {})
+        {
+            File f(filePath);
+            if (!f.open(File::ReadOnly))
+                return false;
+            String raw;
+            f.readAll(raw);
+            f.close();
+            const StringView trimmed = raw.view().trimmed();
+            if (trimmed.isEmpty())
+            {
+                CryptoDetail::cleanseString(raw);
+                return false;
+            }
+            configure(trimmed, expectedIssuer);
+            CryptoDetail::cleanseString(raw);
+            return true;
+        }
+
+        bool configurePublicKeyPem(StringView publicKeyPem, StringView expectedIssuer = {})
+        {
+            int baseId = 0;
+            auto loaded = CryptoDetail::loadPublicKeyPemWithType(publicKeyPem, &baseId);
+            if (!loaded)
+                return false;
+
+            JwtAlgorithm detectedAlg = JwtAlgorithm::RS256;
+            if (CryptoDetail::isRsaKeyType(baseId))
+                detectedAlg = JwtAlgorithm::RS256;
+            else if (CryptoDetail::isEcKeyType(baseId))
+                detectedAlg = JwtAlgorithm::ES256;
+            else
+                return false;
+
+            MutexLocker lock(mutex);
+            expectedAlg = detectedAlg;
+            secret.clear();
+            publicKey = std::move(loaded);
+            issuer = expectedIssuer.toString();
+            return true;
+        }
+
+        bool loadPublicKeyFromFile(StringView filePath, StringView expectedIssuer = {})
+        {
+            File f(filePath);
+            if (!f.open(File::ReadOnly))
+                return false;
+            String pem;
+            f.readAll(pem);
+            f.close();
+            return configurePublicKeyPem(pem.view(), expectedIssuer);
+        }
+
+        bool isConfigured() const
+        {
+            MutexLocker lock(mutex);
+            return (expectedAlg == JwtAlgorithm::HS256) ? !secret.isEmpty() : (publicKey != nullptr);
+        }
+
+        bool verifyToken(
+            StringView jwtToken,
+            String* outSubject = nullptr,
+            JsonObject* outClaims = nullptr
+        ) const
+        {
+            JwtAlgorithm algCopy = JwtAlgorithm::HS256;
+            String secretCopy;
+            CryptoDetail::EvpPkeyPtr pubKeyCopy;
+            String issuerCopy;
+            {
+                MutexLocker lock(mutex);
+                algCopy = expectedAlg;
+                secretCopy = secret;
+                pubKeyCopy = publicKey;
+                issuerCopy = issuer;
+            }
+
+            const auto dot1 = jwtToken.splitOnce('.');
+            if (!dot1 || dot1.first.isEmpty())
+                return false;
+            const auto dot2 = dot1.second.splitOnce('.');
+            if (!dot2 || dot2.first.isEmpty() || dot2.second.isEmpty() || dot2.second.contains('.'))
+                return false;
+
+            const StringView headerB64 = dot1.first;
+            const StringView payloadB64 = dot2.first;
+            const StringView sigB64 = dot2.second;
+
+            const ByteArray headerBytes = JwtDetail::decodeBase64Url(headerB64);
+            if (headerBytes.isEmpty())
+                return false;
+            JsonParseError hdrErr{};
+            const JsonDocument hdrDoc = JsonDocument::fromJson(headerBytes, &hdrErr);
+            if (hdrErr.error != JsonParseError::NoError || !hdrDoc.isObject())
+                return false;
+
+            const String tokenAlg = hdrDoc.object().value("alg").toString();
+            const String expectedAlgStr = (algCopy == JwtAlgorithm::RS256)
+                                              ? String("RS256")
+                                              : ((algCopy == JwtAlgorithm::ES256) ? String("ES256") : String("HS256"));
+            if (tokenAlg != expectedAlgStr)
+            {
+                CryptoDetail::cleanseString(secretCopy);
+                return false;
+            }
+
+            const ByteArray decodedSig = JwtDetail::decodeBase64Url(sigB64);
+            const String signingInput = String(headerB64) + "." + String(payloadB64);
+
+            if (algCopy == JwtAlgorithm::HS256)
+            {
+                if (secretCopy.isEmpty() || decodedSig.size() != 32)
+                {
+                    CryptoDetail::cleanseString(secretCopy);
+                    return false;
+                }
+                const ByteArray expectedMac = Hash::hmacSha256(
+                    ByteArrayView(secretCopy.data(), secretCopy.size()),
+                    ByteArrayView(signingInput.data(), signingInput.size())
+                );
+                CryptoDetail::cleanseString(secretCopy);
+                if (expectedMac.size() != 32 ||
+                    !Crypto::constantTimeEquals(expectedMac.view(), decodedSig.view()))
+                    return false;
+            }
+            else
+            {
+                if (!pubKeyCopy || decodedSig.isEmpty())
+                    return false;
+                ByteArray verifySig = decodedSig;
+                if (algCopy == JwtAlgorithm::ES256)
+                {
+                    verifySig = JwtDetail::ecdsaJoseToDer(decodedSig.view(), 32);
+                    if (verifySig.isEmpty())
+                        return false;
+                }
+                if (!CryptoDetail::verifySha256Raw(
+                        pubKeyCopy,
+                        ByteArrayView(signingInput.data(), signingInput.size()),
+                        verifySig.view()
+                    ))
+                    return false;
+            }
+
+            const ByteArray payloadBytes = JwtDetail::decodeBase64Url(payloadB64);
+            if (payloadBytes.isEmpty())
+                return false;
+            JsonParseError payErr{};
+            const JsonDocument payDoc = JsonDocument::fromJson(payloadBytes, &payErr);
+            if (payErr.error != JsonParseError::NoError || !payDoc.isObject())
+                return false;
+
+            const JsonObject claims = payDoc.object();
+            const int64 nowSec = DateTime::currentDateTimeUtc().toSecsSinceEpoch();
+
+            if (claims.contains("exp"))
+            {
+                const int64 expSec = claims.value("exp").toInt(0);
+                if (expSec <= 0 || nowSec >= expSec)
+                    return false;
+            }
+            if (claims.contains("nbf"))
+            {
+                const int64 nbfSec = claims.value("nbf").toInt(0);
+                if (nowSec < nbfSec)
+                    return false;
+            }
+            if (!issuerCopy.isEmpty())
+            {
+                if (claims.value("iss").toString() != issuerCopy)
+                    return false;
+            }
+
+            if (outSubject)
+                *outSubject = claims.value("sub").toString();
+            if (outClaims)
+                *outClaims = claims;
+            return true;
+        }
+
+        bool verifyAuthorizationHeader(
+            StringView authHeader,
+            String* outSubject = nullptr,
+            JsonObject* outClaims = nullptr
+        ) const
+        {
+            const StringView trimmed = authHeader.trimmed();
+            if (trimmed.size() < 8)
+                return false;
+            if (!(trimmed.startsWith("Bearer ") || trimmed.startsWith("bearer ")))
+                return false;
+            return verifyToken(trimmed.sliced(7).trimmed(), outSubject, outClaims);
+        }
+
+    private:
+        mutable Mutex mutex;
+        JwtAlgorithm expectedAlg = JwtAlgorithm::HS256;
+        String secret;
+        CryptoDetail::EvpPkeyPtr publicKey;
+        String issuer;
+    };
+
+    using JwtHs256Verifier = JwtVerifier;
+
+    /// @brief Signs RFC 7519 JWT tokens using HS256 (HMAC-SHA256), RS256 (RSA-SHA256), or ES256 (ECDSA P-256 SHA256).
+    class JwtSigner
+    {
+    public:
+        void configureHs256(StringView secretKey)
+        {
+            MutexLocker lock(mutex);
+            algorithm = JwtAlgorithm::HS256;
+            secret = secretKey.toString();
+            privateKey.reset();
+        }
+
+        bool configurePemPrivateKey(JwtAlgorithm alg, StringView privateKeyPem, StringView passphrase = {})
+        {
+            if (alg == JwtAlgorithm::HS256 || privateKeyPem.isEmpty())
+                return false;
+            int baseId = 0;
+            auto loaded = CryptoDetail::loadPrivateKeyPemWithType(privateKeyPem, passphrase, &baseId);
+            if (!loaded)
+                return false;
+
+            if ((alg == JwtAlgorithm::RS256 && !CryptoDetail::isRsaKeyType(baseId)) ||
+                (alg == JwtAlgorithm::ES256 && !CryptoDetail::isEcKeyType(baseId)))
+            {
+                return false;
+            }
+
+            MutexLocker lock(mutex);
+            algorithm = alg;
+            secret.clear();
+            privateKey = std::move(loaded);
+            return true;
+        }
+
+        bool loadPrivateKeyFromFile(JwtAlgorithm alg, StringView filePath, StringView passphrase = {})
+        {
+            File f(filePath);
+            if (!f.open(File::ReadOnly))
+                return false;
+            String pem;
+            f.readAll(pem);
+            f.close();
+            const bool ok = configurePemPrivateKey(alg, pem.view(), passphrase);
+            CryptoDetail::cleanseString(pem);
+            return ok;
+        }
+
+        String signToken(
+            StringView subject,
+            int64 ttlSeconds = 3600,
+            StringView issuer = {},
+            const JsonObject& extraClaims = {}
+        ) const
+        {
+            JwtAlgorithm algCopy = JwtAlgorithm::HS256;
+            String secretCopy;
+            CryptoDetail::EvpPkeyPtr keyCopy;
+            {
+                MutexLocker lock(mutex);
+                algCopy = algorithm;
+                secretCopy = secret;
+                keyCopy = privateKey;
+            }
+
+            const char* algName = (algCopy == JwtAlgorithm::RS256)
+                                      ? "RS256"
+                                      : ((algCopy == JwtAlgorithm::ES256) ? "ES256" : "HS256");
+            JsonObject hdr;
+            hdr.insert("alg", algName);
+            hdr.insert("typ", "JWT");
+
+            const int64 nowSec = DateTime::currentDateTimeUtc().toSecsSinceEpoch();
+            JsonObject payload = extraClaims;
+            payload.insert("iat", nowSec);
+            if (ttlSeconds > 0)
+                payload.insert("exp", nowSec + ttlSeconds);
+            if (!subject.isEmpty())
+                payload.insert("sub", subject.toString());
+            if (!issuer.isEmpty())
+                payload.insert("iss", issuer.toString());
+
+            const String hdrJson = JsonDocument(hdr).toJson(JsonFormat::Compact);
+            const String payJson = JsonDocument(payload).toJson(JsonFormat::Compact);
+            const String signingInput =
+                JwtDetail::encodeBase64Url(ByteArrayView(hdrJson.data(), hdrJson.size())) + "." +
+                JwtDetail::encodeBase64Url(ByteArrayView(payJson.data(), payJson.size()));
+
+            if (algCopy == JwtAlgorithm::HS256)
+            {
+                if (secretCopy.isEmpty())
+                    return {};
+                const ByteArray mac = Hash::hmacSha256(
+                    ByteArrayView(secretCopy.data(), secretCopy.size()),
+                    ByteArrayView(signingInput.data(), signingInput.size())
+                );
+                CryptoDetail::cleanseString(secretCopy);
+                if (mac.size() != 32)
+                    return {};
+                return signingInput + "." + JwtDetail::encodeBase64Url(mac.view());
+            }
+
+            if (!keyCopy)
+                return {};
+            const ByteArray sigBuf =
+                CryptoDetail::signSha256Raw(keyCopy, ByteArrayView(signingInput.data(), signingInput.size()));
+            if (sigBuf.isEmpty())
+                return {};
+
+            if (algCopy == JwtAlgorithm::ES256)
+            {
+                const ByteArray jose = JwtDetail::ecdsaDerToJose(sigBuf.view(), 32);
+                if (jose.size() != 64)
+                    return {};
+                return signingInput + "." + JwtDetail::encodeBase64Url(jose.view());
+            }
+            return signingInput + "." + JwtDetail::encodeBase64Url(sigBuf.view());
+        }
+
+    private:
+        mutable Mutex mutex;
+        JwtAlgorithm algorithm = JwtAlgorithm::HS256;
+        String secret;
+        CryptoDetail::EvpPkeyPtr privateKey;
+    };
+#endif
 } // namespace Kite

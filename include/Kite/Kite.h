@@ -7,7 +7,9 @@
 #include "Format.h"
 #include "HttpClient.h"
 #include "HttpProxy.h"
+#include "HttpSecurity.h"
 #include "HttpServer.h"
+#include "WebServer.h"
 #include "Json.h"
 #include "LocalSocket.h"
 #include "MimeDatabase.h"
@@ -28,6 +30,7 @@
 #endif
 
 #ifndef KITE_NO_GLOBAL_USING
+using Kite::AccessControlList;
 using Kite::AllowInsecureAuth;
 using Kite::Archive;
 using Kite::ArchiveEntryInfo;
@@ -105,6 +108,14 @@ using Kite::OnProgress;
 using Kite::OAuth2AutoDiscovery;
 using Kite::OAuth2Client;
 using Kite::OAuth2Config;
+using Kite::HtpasswdVerifier;
+using Kite::JwtAlgorithm;
+using Kite::JwtHs256Verifier;
+using Kite::JwtSigner;
+using Kite::JwtVerifier;
+using Kite::LeakyBucketRateLimiter;
+using Kite::WebServer;
+using Kite::WebServerConfig;
 using Kite::OAuth2MailProfile;
 using Kite::OAuth2Provider;
 using Kite::OAuth2Result;
@@ -112,7 +123,8 @@ using Kite::OAuth2Token;
 using Kite::OnResponse;
 using Kite::OnUploadProgress;
 using Kite::OpenSerial;
-using Kite::Options;
+using Kite::HttpOptions;
+using Kite::SendRequest;
 using Kite::Pack;
 using Kite::Parameters;
 using Kite::Password;
