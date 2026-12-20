@@ -240,6 +240,76 @@ namespace Kite
             }
             return false;
         }
+
+        inline bool acceptsGzipEncoding(StringView acceptEncoding) noexcept
+        {
+            StringView rest = acceptEncoding;
+            while (!rest.isEmpty())
+            {
+                const auto cut = rest.splitOnce(',');
+                StringView item = (cut ? cut.first : rest).trimmed();
+                const auto paramCut = item.splitOnce(';');
+                const StringView coding = (paramCut ? paramCut.first : item).trimmed();
+                if (equalsIgnoreCase(coding, "gzip"))
+                {
+                    if (paramCut)
+                    {
+                        StringView params = paramCut.second.trimmed();
+                        if (params.startsWith("q=") || params.startsWith("Q="))
+                        {
+                            const StringView qVal = params.sliced(2).trimmed();
+                            if (qVal == "0" || qVal == "0.0" || qVal == "0.00" || qVal == "0.000")
+                                return false;
+                        }
+                    }
+                    return true;
+                }
+                if (!cut)
+                    break;
+                rest = cut.second;
+            }
+            return false;
+        }
+
+        inline bool isCompressibleContentType(StringView contentType) noexcept
+        {
+            const auto semi = contentType.splitOnce(';');
+            const StringView mime = (semi ? semi.first : contentType).trimmed();
+            if (mime.isEmpty())
+                return false;
+
+            if (mime.size() >= 5 && equalsIgnoreCase(mime.sliced(0, 5), "text/"))
+                return true;
+
+            return equalsIgnoreCase(mime, "application/json") ||
+                   equalsIgnoreCase(mime, "application/javascript") ||
+                   equalsIgnoreCase(mime, "application/x-javascript") ||
+                   equalsIgnoreCase(mime, "application/xml") ||
+                   equalsIgnoreCase(mime, "application/xhtml+xml") ||
+                   equalsIgnoreCase(mime, "application/vnd.apple.mpegurl") ||
+                   equalsIgnoreCase(mime, "application/x-mpegurl") ||
+                   equalsIgnoreCase(mime, "image/svg+xml");
+        }
+
+        inline String mergeVaryAcceptEncoding(StringView existingVary)
+        {
+            const String trimmed = existingVary.trimmed().toString();
+            if (trimmed.isEmpty())
+                return "Accept-Encoding";
+
+            StringView rest = trimmed.view();
+            while (!rest.isEmpty())
+            {
+                const auto cut = rest.splitOnce(',');
+                const StringView token = (cut ? cut.first : rest).trimmed();
+                if (token == "*" || equalsIgnoreCase(token, "Accept-Encoding"))
+                    return trimmed;
+                if (!cut)
+                    break;
+                rest = cut.second;
+            }
+            return trimmed + ", Accept-Encoding";
+        }
     } // namespace HttpDetail
 
     class HttpRequest
@@ -473,6 +543,16 @@ namespace Kite
         const KeyValueList& headers() const noexcept
         {
             return respHeaders;
+        }
+
+        String header(StringView name, StringView defaultValue = {}) const
+        {
+            for (const auto& kv : respHeaders)
+            {
+                if (HttpDetail::equalsIgnoreCase(kv.first.view(), name))
+                    return kv.second;
+            }
+            return String(defaultValue);
         }
 
         void setHeader(StringView name, StringView value)
@@ -836,6 +916,26 @@ namespace Kite
         {
             MutexLocker lock(lifecycleMutex);
             return !certFile.isEmpty() && !keyFile.isEmpty();
+        }
+
+        void setGzipEnabled(bool enabled) noexcept
+        {
+            gzipEnabled.store(enabled);
+        }
+
+        bool isGzipEnabled() const noexcept
+        {
+            return gzipEnabled.load();
+        }
+
+        void setGzipMinLength(sizetype minBytes) noexcept
+        {
+            gzipMinLength.store(minBytes);
+        }
+
+        sizetype getGzipMinLength() const noexcept
+        {
+            return gzipMinLength.load();
         }
 
         bool listenSsl(
@@ -1675,6 +1775,26 @@ namespace Kite
             }
 
             HttpResponse response = dispatchResolvedRequest(req, hasMatchedRoute, matchedHandler);
+            if (gzipEnabled.load() && !HttpDetail::equalsIgnoreCase(req.method().view(), "HEAD") &&
+                response.statusCode() == 200 && response.header("Content-Encoding").isEmpty() &&
+                response.header("Content-Range").isEmpty())
+            {
+                const sizetype minLen = gzipMinLength.load();
+                const sizetype bodyLen = response.body().size();
+                constexpr sizetype kMaxAutoGzipBytes = 4u * 1024u * 1024u;
+                if (bodyLen >= minLen && bodyLen <= kMaxAutoGzipBytes &&
+                    HttpDetail::isCompressibleContentType(response.header("Content-Type").view()) &&
+                    HttpDetail::acceptsGzipEncoding(req.header("Accept-Encoding").view()))
+                {
+                    ByteArray gz = Kite::compress(response.body().view(), CompressionFormat::Gzip);
+                    if (!gz.isEmpty() && gz.size() < bodyLen)
+                    {
+                        response.setBody(std::move(gz));
+                        response.setHeader("Content-Encoding", "gzip");
+                        response.setHeader("Vary", HttpDetail::mergeVaryAcceptEncoding(response.header("Vary").view()));
+                    }
+                }
+            }
             const bool keepAlive = clientRequestedKeepAlive && !clientRequestedClose && running.load() &&
                                    (reqIdx + 1 < kMaxKeepAliveRequests);
             if (socket.write(response.serialize(!keepAlive)) < 0 || !keepAlive)
@@ -1837,6 +1957,8 @@ namespace Kite
         AtomicSize maxHeaderBytes{64u * 1024u};
         AtomicSize maxBodySize{16u * 1024u * 1024u};
         AtomicSize maxPendingConnections{256};
+        AtomicBool gzipEnabled{true};
+        AtomicSize gzipMinLength{1024u};
         String certFile;
         String keyFile;
         String lastSslError;

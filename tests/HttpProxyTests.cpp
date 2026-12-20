@@ -409,5 +409,42 @@ int main()
         return rc;
 #endif
 
+    // Verify automatic gzip compression for proxied HLS manifests (.m3u8)
+    {
+        HttpServer hlsOrigin;
+        hlsOrigin.setThreadPoolSize(2);
+        hlsOrigin.setGzipEnabled(false);
+
+        String playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n";
+        for (int i = 0; i < 40; ++i)
+            playlist += "#EXTINF:2.00000,\npart_" + String::number(i) + ".mp4\n";
+
+        hlsOrigin.get("/cam1/index.m3u8", [playlist](const HttpRequest&) {
+            return HttpResponse(200, playlist, "application/vnd.apple.mpegurl");
+        });
+        CHECK(hlsOrigin.listen(HostAddress::LocalHost, 0));
+
+        HttpServer edge;
+        edge.setThreadPoolSize(2);
+        HttpProxy proxy;
+        ProxyOptions opts;
+        opts.stripPrefix = true;
+        opts.enableGzip = true;
+        opts.gzipMinLength = 256;
+        proxy.route("/hls/*", "http://127.0.0.1:" + String::number(hlsOrigin.serverPort()), opts);
+        proxy.attachTo(edge);
+        CHECK(edge.listen(HostAddress::LocalHost, 0));
+
+        const auto resp = Kite::Get(
+            "http://127.0.0.1:" + String::number(edge.serverPort()) + "/hls/cam1/index.m3u8",
+            Header{{"Accept-Encoding", "gzip"}}
+        );
+        edge.stop();
+        hlsOrigin.stop();
+
+        CHECK(resp.statusCode == 200);
+        CHECK(resp.body == playlist);
+    }
+
     return 0;
 }

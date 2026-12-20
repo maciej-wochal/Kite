@@ -934,5 +934,54 @@ int main()
         Dir(tmpRoot).removeRecursively();
     }
 
+    // Auto-gzip negotiation tests
+    {
+        HttpServer gzServer;
+        gzServer.setThreadPoolSize(2);
+        gzServer.setGzipEnabled(true);
+        gzServer.setGzipMinLength(512);
+
+        String largeJson = "{\"items\":[";
+        for (int i = 0; i < 60; ++i)
+        {
+            if (i > 0)
+                largeJson += ",";
+            largeJson += "{\"id\":" + String::number(i) + ",\"status\":\"active_stream_ok\"}";
+        }
+        largeJson += "]}";
+
+        gzServer.get("/api/large.json", [largeJson](const HttpRequest&) {
+            return HttpResponse::json(largeJson);
+        });
+        gzServer.get("/api/small.json", [](const HttpRequest&) {
+            return HttpResponse::json("{\"ok\":true}");
+        });
+
+        CHECK(gzServer.listen(HostAddress::LocalHost, 0));
+        const uint16_t gzPort = gzServer.serverPort();
+
+        const auto gzResp = Kite::Get(
+            "http://127.0.0.1:" + String::number(gzPort) + "/api/large.json",
+            Kite::Header{{"Accept-Encoding", "gzip, deflate"}}
+        );
+        CHECK(gzResp.statusCode == 200);
+        CHECK(gzResp.body == largeJson);
+
+        const String rawGz = sendRawHttp(
+            gzPort,
+            "GET /api/large.json HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n"
+        );
+        CHECK(rawGz.contains("Content-Encoding: gzip\r\n"));
+        CHECK(rawGz.contains("Vary: Accept-Encoding\r\n"));
+
+        const String rawSmall = sendRawHttp(
+            gzPort,
+            "GET /api/small.json HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n"
+        );
+        CHECK(!rawSmall.contains("Content-Encoding: gzip"));
+
+        gzServer.stop();
+    }
+
     return 0;
 }

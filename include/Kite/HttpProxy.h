@@ -41,6 +41,10 @@ namespace Kite
         int connectTimeoutMs = 5000;
         /// @brief Socket read/write timeout in milliseconds for regular HTTP/HLS transfers.
         int ioTimeoutMs = 15000;
+        /// @brief Compress eligible uncompressed upstream responses (e.g. .m3u8, JSON, HTML) with gzip when client supports it.
+        bool enableGzip = true;
+        /// @brief Minimum response payload size in bytes required to trigger gzip compression.
+        sizetype gzipMinLength = 1024;
     };
 
     namespace HttpProxyDetail
@@ -689,6 +693,10 @@ namespace Kite
             bool upstreamChunked = false;
             bool hasContentLength = false;
             sizetype contentLength = 0;
+            bool upstreamHasContentEncoding = false;
+            bool upstreamHasContentRange = false;
+            bool upstreamHasVary = false;
+            String upstreamContentType;
 
             while (true)
             {
@@ -722,6 +730,23 @@ namespace Kite
                         hasContentLength = true;
                         contentLength = parsedLen;
                     }
+                    continue;
+                }
+                else if (HttpDetail::equalsIgnoreCase(hName, "Content-Encoding"))
+                {
+                    upstreamHasContentEncoding = true;
+                }
+                else if (HttpDetail::equalsIgnoreCase(hName, "Content-Range"))
+                {
+                    upstreamHasContentRange = true;
+                }
+                else if (HttpDetail::equalsIgnoreCase(hName, "Content-Type"))
+                {
+                    upstreamContentType = String(hVal);
+                }
+                else if (HttpDetail::equalsIgnoreCase(hName, "Vary"))
+                {
+                    upstreamHasVary = true;
                 }
 
                 if (statusCode == 101 && isWebSocketUpgrade)
@@ -777,6 +802,56 @@ namespace Kite
                 return;
             }
 
+            const bool isHeadReq = HttpDetail::equalsIgnoreCase(req.method().view(), "HEAD");
+            constexpr sizetype kMaxProxyAutoGzipBytes = 2u * 1024u * 1024u;
+            const bool canAutoGzip =
+                rule.options.enableGzip && !isHeadReq && statusCode == 200 && hasContentLength && !upstreamChunked &&
+                !upstreamHasContentEncoding && !upstreamHasContentRange && contentLength >= rule.options.gzipMinLength &&
+                contentLength <= kMaxProxyAutoGzipBytes &&
+                HttpDetail::acceptsGzipEncoding(req.header("Accept-Encoding").view()) &&
+                HttpDetail::isCompressibleContentType(upstreamContentType.view());
+
+            if (canAutoGzip)
+            {
+                ByteArray rawUpstream;
+                rawUpstream.reserve(contentLength);
+                Array<char, 16384> readBuf{};
+                sizetype remaining = contentLength;
+                while (remaining > 0 && !shutdownFlag.load())
+                {
+                    const sizetype toRead = std::min<sizetype>(remaining, readBuf.size());
+                    const sizetype n = upstreamSocket->readInto(readBuf.data(), toRead, rule.options.ioTimeoutMs);
+                    if (n == 0)
+                        break;
+                    rawUpstream.append(readBuf.data(), n);
+                    remaining -= n;
+                }
+
+                const ByteArray gz = Kite::compress(rawUpstream.view(), CompressionFormat::Gzip);
+                if (!gz.isEmpty() && gz.size() < rawUpstream.size())
+                {
+                    respHeaderBlock += "Content-Encoding: gzip\r\n";
+                    respHeaderBlock += "Content-Length: " + String::number(gz.size()) + "\r\n";
+                    if (!upstreamHasVary)
+                        respHeaderBlock += "Vary: Accept-Encoding\r\n";
+                    respHeaderBlock += "Connection: close\r\n\r\n";
+                    if (clientSocket.write(respHeaderBlock.view(), rule.options.ioTimeoutMs) >= 0)
+                        clientSocket.write(gz.view(), rule.options.ioTimeoutMs);
+                }
+                else
+                {
+                    respHeaderBlock += "Content-Length: " + String::number(rawUpstream.size()) + "\r\n";
+                    respHeaderBlock += "Connection: close\r\n\r\n";
+                    if (clientSocket.write(respHeaderBlock.view(), rule.options.ioTimeoutMs) >= 0)
+                        clientSocket.write(rawUpstream.view(), rule.options.ioTimeoutMs);
+                }
+                clientSocket.disconnectFromHost();
+                return;
+            }
+
+            if (hasContentLength && !upstreamChunked)
+                respHeaderBlock += "Content-Length: " + String::number(contentLength) + "\r\n";
+
             if (upstreamChunked)
                 respHeaderBlock += "Transfer-Encoding: chunked\r\n";
 
@@ -784,7 +859,7 @@ namespace Kite
             if (clientSocket.write(respHeaderBlock.view(), rule.options.ioTimeoutMs) < 0)
                 return;
 
-            if (HttpDetail::equalsIgnoreCase(req.method().view(), "HEAD") || statusCode == 204 || statusCode == 304)
+            if (isHeadReq || statusCode == 204 || statusCode == 304)
                 return;
 
             if (upstreamChunked)
