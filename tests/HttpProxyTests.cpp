@@ -180,6 +180,112 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
     return 0;
 }
 
+static int testMultiplexedTunnelsOnSingleWorkerThread()
+{
+    constexpr int kTunnelCount = 12;
+
+    Kite::TcpServer backend;
+    CHECK(backend.listen(HostAddress::LocalHost, 0));
+    const uint16_t backendPort = backend.serverPort();
+
+    Kite::AtomicBool stopBackend{false};
+    auto backendLoop = Thread::create(
+        [&](Thread&)
+        {
+            List<std::unique_ptr<TcpSocket>> peers;
+            while (!stopBackend.load())
+            {
+                if (backend.waitForNewConnection(10))
+                {
+                    auto sock = backend.nextPendingConnection();
+                    if (sock)
+                    {
+                        const ByteArray reqLine = sock->readLine(2048, 500);
+                        while (true)
+                        {
+                            const ByteArray hdr = sock->readLine(2048, 500);
+                            if (hdr.isEmpty() || hdr.view().trimmed().isEmpty())
+                                break;
+                        }
+                        if (!reqLine.isEmpty())
+                        {
+                            sock->write(
+                                "HTTP/1.1 101 Switching Protocols\r\n"
+                                "Upgrade: websocket\r\n"
+                                "Connection: Upgrade\r\n\r\n"
+                            );
+                            peers.append(std::move(sock));
+                        }
+                    }
+                }
+
+                for (auto& peer : peers)
+                {
+                    if (peer && peer->bytesAvailable() > 0)
+                    {
+                        const ByteArray msg = peer->readAll(0);
+                        if (!msg.isEmpty())
+                            peer->write(ByteArray("ECHO:") + msg);
+                    }
+                }
+            }
+            for (auto& peer : peers)
+            {
+                if (peer)
+                    peer->close();
+            }
+        }
+    );
+    backendLoop->start();
+
+    HttpServer edge;
+    edge.setThreadPoolSize(1);
+    HttpProxy proxy;
+    proxy.route("/ws/*", String("http://127.0.0.1:") + String::number(backendPort));
+    proxy.attachTo(edge);
+    CHECK(edge.listen(HostAddress::LocalHost, 0));
+    const uint16_t edgePort = edge.serverPort();
+
+    List<TcpSocket> clients(kTunnelCount);
+    for (int i = 0; i < kTunnelCount; ++i)
+    {
+        CHECK(clients[i].connectToHost(HostAddress::LocalHost, edgePort, 1000));
+        const String upgradeReq =
+            "GET /ws/cam_" + String::number(i) + " HTTP/1.1\r\n"
+            "Host: localhost\r\n"
+            "Connection: Upgrade\r\n"
+            "Upgrade: websocket\r\n\r\n";
+        CHECK(clients[i].write(upgradeReq.view(), 1000) == static_cast<Kite::int64>(upgradeReq.size()));
+        CHECK(clients[i].waitForReadyRead(1000));
+        const String handshakeResp = clients[i].readAll(0).toString();
+        CHECK(handshakeResp.startsWith("HTTP/1.1 101"));
+    }
+
+    CHECK(proxy.activeTunnelCount() == static_cast<std::size_t>(kTunnelCount));
+
+    for (int i = 0; i < kTunnelCount; ++i)
+    {
+        const String payload = "ping_" + String::number(i);
+        CHECK(clients[i].write(payload.view(), 1000) == static_cast<Kite::int64>(payload.size()));
+        CHECK(clients[i].waitForReadyRead(1000));
+        CHECK(clients[i].readAll(0).toString() == ("ECHO:" + payload));
+    }
+
+    for (int i = 0; i < kTunnelCount; ++i)
+        clients[i].close();
+
+    for (int i = 0; i < 50 && proxy.activeTunnelCount() > 0; ++i)
+        Thread::msleep(10);
+
+    CHECK(proxy.activeTunnelCount() == 0);
+
+    stopBackend.store(true);
+    backendLoop->wait();
+    edge.stop();
+    backend.close();
+    return 0;
+}
+
 int main()
 {
     int rc = testHttpAndHlsStreamingProxy();
@@ -187,6 +293,10 @@ int main()
         return rc;
 
     rc = testWebSocketSignalingTunnelAndAuthGuard();
+    if (rc != 0)
+        return rc;
+
+    rc = testMultiplexedTunnelsOnSingleWorkerThread();
     if (rc != 0)
         return rc;
 

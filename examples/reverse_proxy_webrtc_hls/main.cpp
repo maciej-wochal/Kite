@@ -1,7 +1,42 @@
 #include <Kite/Kite.h>
 
+#if defined(__linux__) && defined(__GLIBC__)
+#    include <malloc.h>
+#endif
+
 namespace
 {
+    struct MemSnapshot
+    {
+        int64 rssKb = 0;
+        int64 threads = 0;
+        std::size_t heapUsedKb = 0;
+        std::size_t heapFreeKb = 0;
+        std::size_t tunnels = 0;
+    };
+
+    MemSnapshot readMemSnapshot(const HttpProxy& proxy)
+    {
+        MemSnapshot snap;
+        snap.tunnels = proxy.activeTunnelCount();
+#if defined(__linux__)
+        const String status = File::readText("/proc/self/status");
+        for (const auto& line : status.split('\n'))
+        {
+            if (line.startsWith("VmRSS:"))
+                snap.rssKb = String(line.mid(6).trimmed().view().splitOnce(' ').first).trimmed().toLongLong();
+            else if (line.startsWith("Threads:"))
+                snap.threads = line.mid(8).trimmed().toLongLong();
+        }
+#    if defined(__GLIBC__)
+        const struct mallinfo2 mi = ::mallinfo2();
+        snap.heapUsedKb = mi.uordblks / 1024u;
+        snap.heapFreeKb = mi.fordblks / 1024u;
+#    endif
+#endif
+        return snap;
+    }
+
     HttpResponse serveStaticTryFiles(const HttpRequest& req, const String& webRoot)
     {
         // Ochrona przed wyjściem poza katalog root (path traversal)
@@ -117,8 +152,31 @@ int main(int argc, char** argv)
     println("  /hls/*          -> {} (strip prefix + proxy_redirect)", cli.value("hls-upstream"));
     println("  /player/*       -> {} (strip prefix)", cli.value("player-upstream"));
 
+    MemSnapshot lastSnap = readMemSnapshot(proxy);
+    println(
+        "[mem] VmRSS={} KiB | heap_used={} KiB | heap_free={} KiB | threads={} | tunnels={}",
+        lastSnap.rssKb, lastSnap.heapUsedKb, lastSnap.heapFreeKb, lastSnap.threads, lastSnap.tunnels
+    );
+
+    int tick = 0;
     while (server.isListening())
+    {
         Thread::msleep(250);
+        if (++tick >= 12)
+        {
+            tick = 0;
+            const MemSnapshot cur = readMemSnapshot(proxy);
+            const int64 rssDiff = cur.rssKb > lastSnap.rssKb ? (cur.rssKb - lastSnap.rssKb) : (lastSnap.rssKb - cur.rssKb);
+            if (rssDiff >= 128 or cur.threads != lastSnap.threads or cur.tunnels != lastSnap.tunnels)
+            {
+                println(
+                    "[mem] VmRSS={} KiB | heap_used={} KiB | heap_free={} KiB | threads={} | tunnels={}",
+                    cur.rssKb, cur.heapUsedKb, cur.heapFreeKb, cur.threads, cur.tunnels
+                );
+                lastSnap = cur;
+            }
+        }
+    }
 
     return 0;
 }

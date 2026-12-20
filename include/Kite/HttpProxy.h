@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 
@@ -140,6 +141,314 @@ namespace Kite
             client.abort();
             upstream.abort();
         }
+
+        class TunnelMultiplexer
+        {
+        public:
+            TunnelMultiplexer() = default;
+            ~TunnelMultiplexer() { stop(); }
+            TunnelMultiplexer(const TunnelMultiplexer&) = delete;
+            TunnelMultiplexer& operator=(const TunnelMultiplexer&) = delete;
+
+            void addTunnel(
+                Detail::SocketHandle clientFd,
+                Detail::SocketHandle upstreamFd,
+                ByteArray initialToUpstream,
+                ByteArray initialToClient,
+                bool bidirectional
+            )
+            {
+                if (clientFd == Detail::kInvalidSocket || upstreamFd == Detail::kInvalidSocket)
+                {
+                    if (clientFd != Detail::kInvalidSocket)
+                        Detail::closeSocket(clientFd);
+                    if (upstreamFd != Detail::kInvalidSocket)
+                        Detail::closeSocket(upstreamFd);
+                    return;
+                }
+                Detail::setSocketNonBlocking(clientFd, true);
+                Detail::setSocketNonBlocking(upstreamFd, true);
+
+                Thread::Ptr threadToJoin;
+                {
+                    MutexLocker lock(mutex);
+                    if (stopping.load())
+                    {
+                        Detail::closeSocket(clientFd);
+                        Detail::closeSocket(upstreamFd);
+                        return;
+                    }
+                    if (loopThread && loopThread->isFinished())
+                        threadToJoin = std::move(loopThread);
+
+                    TunnelSession session;
+                    session.clientFd = clientFd;
+                    session.upstreamFd = upstreamFd;
+                    session.toUpstream = std::move(initialToUpstream);
+                    session.toClient = std::move(initialToClient);
+                    session.bidirectional = bidirectional;
+                    sessions.append(std::move(session));
+
+                    if (!loopThread)
+                    {
+                        loopThread = Thread::create([this](Thread&) { runLoop(); });
+                        loopThread->start();
+                    }
+                }
+                if (threadToJoin)
+                    threadToJoin->wait();
+            }
+
+            std::size_t activeCount() const noexcept
+            {
+                MutexLocker lock(mutex);
+                return sessions.size();
+            }
+
+            void stop()
+            {
+                Thread::Ptr threadToJoin;
+                {
+                    MutexLocker lock(mutex);
+                    stopping.store(true);
+                    for (auto& s : sessions)
+                        closeSessionLocked(s);
+                    sessions.clear();
+                    threadToJoin = std::move(loopThread);
+                }
+                if (threadToJoin)
+                    threadToJoin->wait();
+            }
+
+        private:
+            struct TunnelSession
+            {
+                Detail::SocketHandle clientFd = Detail::kInvalidSocket;
+                Detail::SocketHandle upstreamFd = Detail::kInvalidSocket;
+                ByteArray toUpstream;
+                sizetype toUpstreamOffset = 0;
+                ByteArray toClient;
+                sizetype toClientOffset = 0;
+                bool bidirectional = true;
+            };
+
+            static void closeSessionLocked(TunnelSession& s) noexcept
+            {
+                if (s.clientFd != Detail::kInvalidSocket)
+                {
+                    Detail::closeSocket(s.clientFd);
+                    s.clientFd = Detail::kInvalidSocket;
+                }
+                if (s.upstreamFd != Detail::kInvalidSocket)
+                {
+                    Detail::closeSocket(s.upstreamFd);
+                    s.upstreamFd = Detail::kInvalidSocket;
+                }
+            }
+
+            static bool wouldBlockError() noexcept
+            {
+#ifdef _WIN32
+                const int err = WSAGetLastError();
+                return err == WSAEWOULDBLOCK || err == WSAEINTR;
+#else
+                return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+            }
+
+            static int sendRaw(Detail::SocketHandle fd, const void* data, sizetype len) noexcept
+            {
+#ifdef _WIN32
+                return ::send(fd, reinterpret_cast<const char*>(data), static_cast<int>(len), 0);
+#else
+#    ifdef MSG_NOSIGNAL
+                return static_cast<int>(::send(fd, data, len, MSG_NOSIGNAL));
+#    else
+                return static_cast<int>(::send(fd, data, len, 0));
+#    endif
+#endif
+            }
+
+            static int flushBuffer(Detail::SocketHandle fd, ByteArray& buf, sizetype& offset) noexcept
+            {
+                while (offset < buf.size())
+                {
+                    const sizetype rem = buf.size() - offset;
+                    const int sent = sendRaw(fd, buf.constData() + offset, rem);
+                    if (sent > 0)
+                        offset += static_cast<sizetype>(sent);
+                    else if (sent < 0 && wouldBlockError())
+                        return 0;
+                    else
+                        return -1;
+                }
+                buf = ByteArray{};
+                offset = 0;
+                return 1;
+            }
+
+            static int pumpDirection(
+                Detail::SocketHandle srcFd,
+                Detail::SocketHandle dstFd,
+                ByteArray& pendingBuf,
+                sizetype& pendingOffset,
+                char* scratchBuf,
+                sizetype scratchCap
+            ) noexcept
+            {
+                if (pendingOffset < pendingBuf.size())
+                {
+                    const int flushRes = flushBuffer(dstFd, pendingBuf, pendingOffset);
+                    if (flushRes <= 0)
+                        return flushRes;
+                }
+
+#ifdef _WIN32
+                const int n = ::recv(srcFd, scratchBuf, static_cast<int>(scratchCap), 0);
+#else
+                const ssize_t n = ::recv(srcFd, scratchBuf, scratchCap, 0);
+#endif
+                if (n == 0)
+                    return -1;
+                if (n < 0)
+                    return wouldBlockError() ? 0 : -1;
+
+                sizetype written = 0;
+                const sizetype total = static_cast<sizetype>(n);
+                while (written < total)
+                {
+                    const int sent = sendRaw(dstFd, scratchBuf + written, total - written);
+                    if (sent > 0)
+                        written += static_cast<sizetype>(sent);
+                    else if (sent < 0 && wouldBlockError())
+                    {
+                        pendingBuf = ByteArray(scratchBuf + written, total - written);
+                        pendingOffset = 0;
+                        return 0;
+                    }
+                    else
+                        return -1;
+                }
+                return 1;
+            }
+
+            void runLoop();
+
+            mutable Mutex mutex;
+            List<TunnelSession> sessions;
+            Thread::Ptr loopThread;
+            AtomicBool stopping{false};
+        };
+
+        inline void TunnelMultiplexer::runLoop()
+        {
+            Array<char, 8192> ioBuf{};
+#ifdef _WIN32
+            List<WSAPOLLFD> pfds;
+            const short errMask = POLLERR | POLLNVAL;
+            const short inMask = POLLRDNORM | POLLHUP;
+            const short outMask = POLLWRNORM;
+#else
+            List<struct pollfd> pfds;
+            const short errMask = POLLERR | POLLNVAL;
+            const short inMask = POLLIN | POLLHUP;
+            const short outMask = POLLOUT;
+#endif
+            while (!stopping.load())
+            {
+                pfds.clear();
+                {
+                    MutexLocker lock(mutex);
+                    if (sessions.isEmpty())
+                    {
+                        loopThread.reset();
+                        return;
+                    }
+
+                    pfds.reserve(sessions.size() * 2);
+                    for (const auto& s : sessions)
+                    {
+#ifdef _WIN32
+                        WSAPOLLFD cPfd{};
+                        cPfd.fd = s.clientFd;
+                        cPfd.events = (s.bidirectional && s.toUpstreamOffset >= s.toUpstream.size()) ? POLLRDNORM : 0;
+                        if (s.toClientOffset < s.toClient.size())
+                            cPfd.events |= POLLWRNORM;
+                        pfds.append(cPfd);
+
+                        WSAPOLLFD uPfd{};
+                        uPfd.fd = s.upstreamFd;
+                        uPfd.events = (s.toClientOffset >= s.toClient.size()) ? POLLRDNORM : 0;
+                        if (s.toUpstreamOffset < s.toUpstream.size())
+                            uPfd.events |= POLLWRNORM;
+                        pfds.append(uPfd);
+#else
+                        struct pollfd cPfd{};
+                        cPfd.fd = s.clientFd;
+                        cPfd.events = (s.bidirectional && s.toUpstreamOffset >= s.toUpstream.size()) ? POLLIN : 0;
+                        if (s.toClientOffset < s.toClient.size())
+                            cPfd.events |= POLLOUT;
+                        pfds.append(cPfd);
+
+                        struct pollfd uPfd{};
+                        uPfd.fd = s.upstreamFd;
+                        uPfd.events = (s.toClientOffset >= s.toClient.size()) ? POLLIN : 0;
+                        if (s.toUpstreamOffset < s.toUpstream.size())
+                            uPfd.events |= POLLOUT;
+                        pfds.append(uPfd);
+#endif
+                    }
+                }
+
+#ifdef _WIN32
+                const int ready = ::WSAPoll(pfds.data(), static_cast<ULONG>(pfds.size()), 10);
+#else
+                const int ready = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 10);
+#endif
+                if (ready < 0)
+                {
+                    if (!wouldBlockError())
+                        Thread::msleep(5);
+                    continue;
+                }
+
+                MutexLocker lock(mutex);
+                sizetype pfdPairIdx = 0;
+                const sizetype maxPairs = pfds.size() / 2;
+                for (sizetype i = 0; i < sessions.size() && pfdPairIdx < maxPairs; ++pfdPairIdx)
+                {
+                    auto& s = sessions[i];
+                    const auto& cPfd = pfds[pfdPairIdx * 2];
+                    const auto& uPfd = pfds[pfdPairIdx * 2 + 1];
+                    bool closed = ((cPfd.revents & errMask) != 0 || (uPfd.revents & errMask) != 0);
+
+                    if (!closed && s.toUpstreamOffset < s.toUpstream.size() && (uPfd.revents & outMask) != 0)
+                        closed = (flushBuffer(s.upstreamFd, s.toUpstream, s.toUpstreamOffset) < 0);
+
+                    if (!closed && s.bidirectional && s.toUpstreamOffset >= s.toUpstream.size() && (cPfd.revents & inMask) != 0)
+                        closed = (pumpDirection(s.clientFd, s.upstreamFd, s.toUpstream, s.toUpstreamOffset, ioBuf.data(), ioBuf.size()) < 0);
+
+                    if (!closed && s.toClientOffset < s.toClient.size() && (cPfd.revents & outMask) != 0)
+                        closed = (flushBuffer(s.clientFd, s.toClient, s.toClientOffset) < 0);
+
+                    if (!closed && s.toClientOffset >= s.toClient.size() && (uPfd.revents & inMask) != 0)
+                        closed = (pumpDirection(s.upstreamFd, s.clientFd, s.toClient, s.toClientOffset, ioBuf.data(), ioBuf.size()) < 0);
+
+                    if (!closed && !s.bidirectional && (cPfd.revents & POLLHUP) != 0)
+                        closed = true;
+
+                    if (closed)
+                    {
+                        closeSessionLocked(s);
+                        sessions.removeAt(i);
+                    }
+                    else
+                    {
+                        ++i;
+                    }
+                }
+            }
+        }
     } // namespace HttpProxyDetail
     /// @brief Lightweight HTTP/HLS streaming reverse proxy with WebSocket Upgrade tunneling (e.g. WebRTC signaling).
     class HttpProxy
@@ -160,6 +469,13 @@ namespace Kite
         ~HttpProxy()
         {
             shutdownFlag.store(true);
+            tunnelMux.stop();
+        }
+
+        /// @brief Number of active WebSocket/SSE tunnels currently multiplexed by the poll() loop.
+        std::size_t activeTunnelCount() const noexcept
+        {
+            return tunnelMux.activeCount();
         }
 
         HttpProxy(const HttpProxy&) = delete;
@@ -269,6 +585,10 @@ namespace Kite
                 }
                 upstreamSocket = std::move(tcp);
             }
+
+            // Cap internal socket read buffers to 64 KiB so large HLS/MP4 segments stream without inflating glibc arenas.
+            upstreamSocket->setReadBufferSize(65536);
+            clientSocket.setReadBufferSize(65536);
 
             const String upgradeVal = req.header("Upgrade");
             const String connVal = req.header("Connection");
@@ -441,6 +761,18 @@ namespace Kite
                 if (clientSocket.write(respHeaderBlock.view(), rule.options.ioTimeoutMs) < 0)
                     return;
 
+                if (!useTls && !clientSocket.isEncrypted())
+                {
+                    ByteArray initToUpstream = clientSocket.readAll(0);
+                    ByteArray initToClient = upstreamSocket->readAll(0);
+                    const Detail::SocketHandle clientFd = clientSocket.releaseSocketDescriptor();
+                    const Detail::SocketHandle upstreamFd = upstreamSocket->releaseSocketDescriptor();
+                    tunnelMux.addTunnel(
+                        clientFd, upstreamFd, std::move(initToUpstream), std::move(initToClient), true
+                    );
+                    return;
+                }
+
                 HttpProxyDetail::bridgeBidirectionalTunnel(clientSocket, *upstreamSocket, shutdownFlag);
                 return;
             }
@@ -539,9 +871,17 @@ namespace Kite
                     remaining -= n;
                 }
             }
+            else if (!useTls && !clientSocket.isEncrypted())
+            {
+                ByteArray initToClient = upstreamSocket->readAll(0);
+                const Detail::SocketHandle clientFd = clientSocket.releaseSocketDescriptor();
+                const Detail::SocketHandle upstreamFd = upstreamSocket->releaseSocketDescriptor();
+                tunnelMux.addTunnel(clientFd, upstreamFd, ByteArray{}, std::move(initToClient), false);
+                return;
+            }
             else
             {
-                Array<char, 16384> streamBuf{};
+                Array<char, 8192> streamBuf{};
                 while (!shutdownFlag.load())
                 {
                     const sizetype n = upstreamSocket->readInto(streamBuf.data(), streamBuf.size(), rule.options.ioTimeoutMs);
@@ -559,5 +899,6 @@ namespace Kite
         AuthGuard authGuard;
         AccessLogger accessLogger;
         AtomicBool shutdownFlag{false};
+        HttpProxyDetail::TunnelMultiplexer tunnelMux;
     };
 } // namespace Kite
