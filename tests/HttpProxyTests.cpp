@@ -446,5 +446,98 @@ int main()
         CHECK(resp.body == playlist);
     }
 
+    // Verify UpstreamGroup round-robin, failover on 502/unreachable, keep-alive pooling, ACL CIDR, and rate limiting
+    {
+        AtomicInt hitsA{0};
+        AtomicInt hitsB{0};
+
+        HttpServer backendA;
+        backendA.setThreadPoolSize(2);
+        backendA.get("/ping", [&hitsA](const HttpRequest& req) {
+            hitsA.fetch_add(1);
+            return HttpResponse::ok("A:" + req.header("X-Edge-Tag"));
+        });
+        CHECK(backendA.listen(HostAddress::LocalHost, 0));
+
+        HttpServer backendB;
+        backendB.setThreadPoolSize(2);
+        backendB.get("/ping", [&hitsB](const HttpRequest& req) {
+            hitsB.fetch_add(1);
+            return HttpResponse::ok("B:" + req.header("X-Edge-Tag"));
+        });
+        CHECK(backendB.listen(HostAddress::LocalHost, 0));
+
+        HttpProxy proxy;
+        UpstreamGroup group;
+        group.name = "media_cluster";
+        group.policy = LoadBalancePolicy::RoundRobin;
+        group.servers.append(UpstreamServer{"http://127.0.0.1:" + String::number(backendA.serverPort()), 1, 1, 5000, false});
+        group.servers.append(UpstreamServer{"http://127.0.0.1:" + String::number(backendB.serverPort()), 1, 1, 5000, false});
+        proxy.addUpstream(std::move(group));
+
+        ProxyOptions opts;
+        opts.stripPrefix = true;
+        opts.keepAliveUpstream = true;
+        opts.failoverOnError = true;
+        opts.connectTimeoutMs = 1000;
+        opts.ioTimeoutMs = 2000;
+        opts.extraHeaders.emplace_back("X-Edge-Tag", "KiteLB");
+        proxy.route("/cluster/*", "http://media_cluster/", opts);
+
+        HttpServer edge;
+        edge.setThreadPoolSize(2);
+        proxy.attachTo(edge);
+        CHECK(edge.listen(HostAddress::LocalHost, 0));
+
+        const String url = "http://127.0.0.1:" + String::number(edge.serverPort()) + "/cluster/ping";
+        const auto r1 = Kite::Get(url);
+        const auto r2 = Kite::Get(url);
+        CHECK(r1.statusCode == 200 && r1.body == "A:KiteLB");
+        CHECK(r2.statusCode == 200 && r2.body == "B:KiteLB");
+        CHECK(hitsA.load() == 1 && hitsB.load() == 1);
+        CHECK(proxy.pooledUpstreamConnections() >= 1);
+
+        // Stop backendA -> requests must automatically failover to backendB
+        backendA.stop();
+        const auto r3 = Kite::Get(url);
+        CHECK(r3.statusCode == 200 && r3.body == "B:KiteLB");
+
+        // Test CIDR ACL (deny 127.0.0.0/8 -> 403 Forbidden)
+        proxy.denyIp("127.0.0.0/8");
+        const auto rDenied = Kite::Get(url);
+        CHECK(rDenied.statusCode == 403);
+
+        edge.stop();
+        backendB.stop();
+    }
+
+    // Verify per-IP leaky bucket rate limiter -> 429 Too Many Requests
+    {
+        HttpServer origin;
+        origin.setThreadPoolSize(2);
+        origin.get("/fast", [](const HttpRequest&) { return HttpResponse::ok("ok"); });
+        CHECK(origin.listen(HostAddress::LocalHost, 0));
+
+        HttpProxy proxy;
+        proxy.setRateLimit(1.0, 2.0);
+        ProxyOptions rlOpts;
+        rlOpts.stripPrefix = false;
+        proxy.route("/fast", "http://127.0.0.1:" + String::number(origin.serverPort()), rlOpts);
+
+        HttpServer edge;
+        edge.setThreadPoolSize(2);
+        proxy.attachTo(edge);
+        CHECK(edge.listen(HostAddress::LocalHost, 0));
+
+        const String url = "http://127.0.0.1:" + String::number(edge.serverPort()) + "/fast";
+        CHECK(Kite::Get(url).statusCode == 200);
+        CHECK(Kite::Get(url).statusCode == 200);
+        const auto limited = Kite::Get(url);
+        CHECK(limited.statusCode == 429);
+
+        edge.stop();
+        origin.stop();
+    }
+
     return 0;
 }

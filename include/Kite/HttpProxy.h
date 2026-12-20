@@ -3,6 +3,7 @@
 
 #include "ByteArray.h"
 #include "Containers.h"
+#include "HttpSecurity.h"
 #include "HttpServer.h"
 #include "String.h"
 #include "Thread.h"
@@ -22,6 +23,28 @@
 
 namespace Kite
 {
+    enum class LoadBalancePolicy
+    {
+        RoundRobin,
+        LeastConnections
+    };
+
+    struct UpstreamServer
+    {
+        String url;
+        int weight = 1;
+        int maxFails = 3;
+        int failTimeoutMs = 10000;
+        bool backup = false;
+    };
+
+    struct UpstreamGroup
+    {
+        String name;
+        LoadBalancePolicy policy = LoadBalancePolicy::RoundRobin;
+        List<UpstreamServer> servers;
+    };
+
     /// @brief Configuration options for a single reverse proxy route.
     struct ProxyOptions
     {
@@ -45,6 +68,22 @@ namespace Kite
         bool enableGzip = true;
         /// @brief Minimum response payload size in bytes required to trigger gzip compression.
         sizetype gzipMinLength = 1024;
+        /// @brief Reuse idle HTTP/1.1 keep-alive TCP connections to upstream servers.
+        bool keepAliveUpstream = true;
+        /// @brief Maximum idle pooled sockets per upstream host:port.
+        sizetype maxIdleConnectionsPerHost = 16;
+        /// @brief Idle timeout in milliseconds before pooled upstream sockets are closed.
+        int idleConnectionTimeoutMs = 30000;
+        /// @brief Failover to next upstream node on connect/write/timeout errors or HTTP 502/504.
+        bool failoverOnError = true;
+        /// @brief Additional or overridden upstream request headers (nginx proxy_set_header).
+        KeyValueList extraHeaders{};
+        /// @brief Optional per-route CIDR ACL rules (first-match semantics).
+        List<Pair<AccessControlList::Action, String>> aclRules{};
+        /// @brief Optional per-route rate limit in requests/sec (<= 0 disables).
+        double rateLimitPerSecond = 0.0;
+        /// @brief Burst capacity for per-route leaky bucket rate limiter.
+        double rateLimitBurst = 0.0;
     };
 
     namespace HttpProxyDetail
@@ -453,8 +492,75 @@ namespace Kite
                 }
             }
         }
+        class UpstreamConnectionPool
+        {
+        public:
+            std::unique_ptr<TcpSocket> acquire(const String& key, int idleTimeoutMs)
+            {
+                MutexLocker lock(mutex);
+                auto it = buckets.find(key);
+                if (it == buckets.end())
+                    return nullptr;
+
+                auto& list = it->second;
+                while (!list.isEmpty())
+                {
+                    PooledEntry entry = std::move(list.back());
+                    list.pop_back();
+                    if (entry.socket && entry.socket->state() == TcpSocket::ConnectedState &&
+                        entry.idleTimer.elapsed() <= idleTimeoutMs)
+                    {
+                        // If the idle socket already has readability (EOF/FIN or stray bytes), discard it immediately.
+                        if (!entry.socket->waitForReadyRead(0))
+                            return std::move(entry.socket);
+                    }
+                }
+                return nullptr;
+            }
+
+            void release(const String& key, std::unique_ptr<TcpSocket> socket, sizetype maxPerHost)
+            {
+                if (!socket || maxPerHost == 0 || socket->state() != TcpSocket::ConnectedState)
+                    return;
+
+                MutexLocker lock(mutex);
+                auto& list = buckets[key];
+                while (list.size() >= maxPerHost)
+                    list.removeAt(0);
+                PooledEntry entry;
+                entry.socket = std::move(socket);
+                entry.idleTimer.start();
+                list.append(std::move(entry));
+            }
+
+            sizetype totalPooled() const
+            {
+                MutexLocker lock(mutex);
+                sizetype total = 0;
+                for (const auto& kv : buckets)
+                    total += kv.second.size();
+                return total;
+            }
+
+            void clear()
+            {
+                MutexLocker lock(mutex);
+                buckets.clear();
+            }
+
+        private:
+            struct PooledEntry
+            {
+                std::unique_ptr<TcpSocket> socket;
+                ElapsedTimer idleTimer;
+            };
+
+            mutable Mutex mutex;
+            HashMap<String, List<PooledEntry>> buckets;
+        };
     } // namespace HttpProxyDetail
-    /// @brief Lightweight HTTP/HLS streaming reverse proxy with WebSocket Upgrade tunneling (e.g. WebRTC signaling).
+
+    /// @brief Lightweight HTTP/HLS streaming reverse proxy with upstream load balancing, keep-alive pooling, ACL, rate limiting, and WebSocket tunneling.
     class HttpProxy
     {
     public:
@@ -466,26 +572,54 @@ namespace Kite
             String pattern;
             StringList methods;
             Url upstream;
+            String upstreamGroupName;
             ProxyOptions options;
+            std::shared_ptr<AccessControlList> routeAcl;
+            std::shared_ptr<LeakyBucketRateLimiter> routeLimiter;
         };
 
         HttpProxy() = default;
         ~HttpProxy()
         {
             shutdownFlag.store(true);
+            upstreamPool.clear();
             tunnelMux.stop();
         }
 
-        /// @brief Number of active WebSocket/SSE tunnels currently multiplexed by the poll() loop.
         std::size_t activeTunnelCount() const noexcept
         {
             return tunnelMux.activeCount();
         }
 
+        sizetype pooledUpstreamConnections() const
+        {
+            return upstreamPool.totalPooled();
+        }
+
         HttpProxy(const HttpProxy&) = delete;
         HttpProxy& operator=(const HttpProxy&) = delete;
 
-        /// @brief Register a reverse proxy route (e.g. "/webrtc/*" -> "http://127.0.0.1:8889").
+        void addUpstream(UpstreamGroup group)
+        {
+            if (group.name.isEmpty())
+                return;
+            auto rt = std::make_shared<UpstreamGroupRuntime>();
+            rt->group = std::move(group);
+            rt->nodes.resize(rt->group.servers.size());
+            MutexLocker lock(mutex);
+            upstreams.insert(rt->group.name, std::move(rt));
+        }
+
+        void clearConfiguration()
+        {
+            MutexLocker lock(mutex);
+            rules.clear();
+            upstreams.clear();
+            globalAcl.clear();
+            globalLimiter.reset();
+            upstreamPool.clear();
+        }
+
         void route(StringView pattern, StringView upstreamUrl, ProxyOptions options = {}, StringList methods = {})
         {
             RouteRule rule;
@@ -493,26 +627,78 @@ namespace Kite
             rule.methods = std::move(methods);
             rule.upstream = Url(upstreamUrl);
             rule.options = options;
+            initRouteSecurity(rule);
+
+            String hostCandidate = rule.upstream.host();
+            if (hostCandidate.isEmpty())
+            {
+                StringView sv = upstreamUrl.trimmed();
+                const auto schemeCut = sv.splitOnce("://");
+                if (schemeCut)
+                    sv = schemeCut.second;
+                const auto slashCut = sv.splitOnce('/');
+                sv = slashCut ? slashCut.first : sv;
+                const auto colonCut = sv.splitOnce(':');
+                hostCandidate = String(colonCut ? colonCut.first : sv).trimmed();
+            }
+
+            MutexLocker lock(mutex);
+            if (!hostCandidate.isEmpty() && upstreams.contains(hostCandidate))
+                rule.upstreamGroupName = hostCandidate;
+            rules.append(std::move(rule));
+        }
+
+        void routeToUpstream(StringView pattern, StringView upstreamGroupName, ProxyOptions options = {}, StringList methods = {})
+        {
+            RouteRule rule;
+            rule.pattern = String(pattern);
+            rule.methods = std::move(methods);
+            rule.upstreamGroupName = String(upstreamGroupName);
+            rule.upstream = Url("http://" + rule.upstreamGroupName + "/");
+            rule.options = options;
+            initRouteSecurity(rule);
 
             MutexLocker lock(mutex);
             rules.append(std::move(rule));
         }
 
-        /// @brief Optional authorization callback invoked before opening an upstream connection.
+        bool allowIp(StringView cidrSpec)
+        {
+            return globalAcl.addRule(AccessControlList::Action::Allow, cidrSpec);
+        }
+
+        bool denyIp(StringView cidrSpec)
+        {
+            return globalAcl.addRule(AccessControlList::Action::Deny, cidrSpec);
+        }
+
+        void setRateLimit(double requestsPerSecond, double burstCapacity = 0.0)
+        {
+            MutexLocker lock(mutex);
+            if (requestsPerSecond <= 0.0)
+            {
+                globalLimiter.reset();
+                return;
+            }
+            const double burst = burstCapacity > 0.0 ? burstCapacity : (requestsPerSecond * 2.0);
+            if (!globalLimiter)
+                globalLimiter = std::make_shared<LeakyBucketRateLimiter>(requestsPerSecond, burst);
+            else
+                globalLimiter->configure(requestsPerSecond, burst);
+        }
+
         void setAuthGuard(AuthGuard guard)
         {
             MutexLocker lock(mutex);
             authGuard = std::move(guard);
         }
 
-        /// @brief Optional callback invoked after receiving the upstream HTTP status code.
         void setAccessLogger(AccessLogger logger)
         {
             MutexLocker lock(mutex);
             accessLogger = std::move(logger);
         }
 
-        /// @brief Attach all configured proxy routes to an HttpServer instance.
         void attachTo(HttpServer& server)
         {
             List<RouteRule> snapshot;
@@ -534,79 +720,195 @@ namespace Kite
         }
 
     private:
-        void forwardRequest(const HttpRequest& req, TcpSocket& clientSocket, const RouteRule& rule)
+        struct UpstreamNodeState
         {
-            AuthGuard guardCopy;
+            int failCount = 0;
+            bool unhealthy = false;
+            int failTimeoutMs = 10000;
+            ElapsedTimer failTimer;
+            sizetype activeConns = 0;
+        };
+
+        struct UpstreamGroupRuntime
+        {
+            UpstreamGroup group;
+            AtomicSize rrCursor{0};
+            Mutex nodeMutex;
+            List<UpstreamNodeState> nodes;
+        };
+
+        struct UpstreamCandidate
+        {
+            Url url;
+            std::shared_ptr<UpstreamGroupRuntime> runtime;
+            sizetype nodeIndex = 0;
+        };
+
+        static void initRouteSecurity(RouteRule& rule)
+        {
+            if (!rule.options.aclRules.isEmpty())
+            {
+                rule.routeAcl = std::make_shared<AccessControlList>();
+                for (const auto& item : rule.options.aclRules)
+                    rule.routeAcl->addRule(item.first, item.second.view());
+            }
+            if (rule.options.rateLimitPerSecond > 0.0)
+            {
+                const double burst = rule.options.rateLimitBurst > 0.0 ? rule.options.rateLimitBurst
+                                                                       : (rule.options.rateLimitPerSecond * 2.0);
+                rule.routeLimiter = std::make_shared<LeakyBucketRateLimiter>(rule.options.rateLimitPerSecond, burst);
+            }
+        }
+
+        List<UpstreamCandidate> selectUpstreamCandidates(const RouteRule& rule)
+        {
+            List<UpstreamCandidate> result;
+            std::shared_ptr<UpstreamGroupRuntime> rt;
+            if (!rule.upstreamGroupName.isEmpty())
             {
                 MutexLocker lock(mutex);
-                guardCopy = authGuard;
-            }
-            if (guardCopy && !guardCopy(req))
-            {
-                clientSocket.write(HttpResponse(401, "Unauthorized").serialize(true));
-                return;
+                auto it = upstreams.find(rule.upstreamGroupName);
+                if (it != upstreams.end())
+                    rt = it->second;
             }
 
-            const String scheme = rule.upstream.scheme().toLower();
-            const bool useTls = (scheme == "https" || scheme == "wss");
-            const String host = rule.upstream.host();
-            const uint16 port = rule.upstream.port(useTls ? 443 : 80);
-
-            if (host.isEmpty())
+            if (!rt || rt->group.servers.isEmpty())
             {
-                clientSocket.write(HttpResponse(502, "Bad Gateway: invalid upstream URL").serialize(true));
-                return;
+                UpstreamCandidate single;
+                single.url = rule.upstream;
+                result.append(std::move(single));
+                return result;
             }
 
-            std::unique_ptr<TcpSocket> upstreamSocket;
-#ifdef KITE_ENABLE_SSL
-            if (useTls)
+            const sizetype n = rt->group.servers.size();
+            List<sizetype> healthyPrimary;
+            List<sizetype> healthyBackup;
+            List<sizetype> unhealthyAll;
+
             {
-                auto ssl = std::make_unique<SslSocket>();
-                ssl->setPeerVerifyMode(rule.options.verifyUpstreamSsl ? SslSocket::VerifyPeer : SslSocket::VerifyNone);
-                ssl->setServerName(host);
-                if (!ssl->connectToHostEncrypted(host, port, rule.options.connectTimeoutMs))
+                MutexLocker nlock(rt->nodeMutex);
+                for (sizetype i = 0; i < n; ++i)
                 {
-                    clientSocket.write(HttpResponse(502, "Bad Gateway: upstream TLS handshake failed").serialize(true));
-                    return;
+                    auto& st = rt->nodes[i];
+                    if (st.unhealthy && st.failTimer.elapsed() >= st.failTimeoutMs)
+                    {
+                        st.unhealthy = false;
+                        st.failCount = 0;
+                    }
+                    if (st.unhealthy)
+                        unhealthyAll.append(i);
+                    else if (rt->group.servers[i].backup)
+                        healthyBackup.append(i);
+                    else
+                        healthyPrimary.append(i);
                 }
-                upstreamSocket = std::move(ssl);
+
+                auto orderIndices = [&](List<sizetype>& indices) {
+                    if (indices.size() <= 1)
+                        return;
+                    if (rt->group.policy == LoadBalancePolicy::LeastConnections)
+                    {
+                        for (sizetype i = 0; i < indices.size(); ++i)
+                        {
+                            for (sizetype j = i + 1; j < indices.size(); ++j)
+                            {
+                                if (rt->nodes[indices[j]].activeConns < rt->nodes[indices[i]].activeConns)
+                                {
+                                    const sizetype tmp = indices[i];
+                                    indices[i] = indices[j];
+                                    indices[j] = tmp;
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        const sizetype start = rt->rrCursor.fetch_add(1) % indices.size();
+                        List<sizetype> rotated;
+                        rotated.reserve(indices.size());
+                        for (sizetype k = 0; k < indices.size(); ++k)
+                            rotated.append(indices[(start + k) % indices.size()]);
+                        indices = std::move(rotated);
+                    }
+                };
+
+                orderIndices(healthyPrimary);
+                orderIndices(healthyBackup);
+            }
+
+            auto appendIndices = [&](const List<sizetype>& indices) {
+                for (sizetype idx : indices)
+                {
+                    UpstreamCandidate cand;
+                    cand.url = Url(rt->group.servers[idx].url);
+                    cand.runtime = rt;
+                    cand.nodeIndex = idx;
+                    result.append(std::move(cand));
+                }
+            };
+
+            appendIndices(healthyPrimary);
+            appendIndices(healthyBackup);
+            if (result.isEmpty())
+                appendIndices(unhealthyAll);
+            return result;
+        }
+
+        static void markCandidateStart(const UpstreamCandidate& cand)
+        {
+            if (!cand.runtime)
+                return;
+            MutexLocker lock(cand.runtime->nodeMutex);
+            if (cand.nodeIndex < cand.runtime->nodes.size())
+                cand.runtime->nodes[cand.nodeIndex].activeConns += 1;
+        }
+
+        static void markCandidateFinished(const UpstreamCandidate& cand, bool failed)
+        {
+            if (!cand.runtime)
+                return;
+            MutexLocker lock(cand.runtime->nodeMutex);
+            if (cand.nodeIndex >= cand.runtime->nodes.size())
+                return;
+            auto& st = cand.runtime->nodes[cand.nodeIndex];
+            if (st.activeConns > 0)
+                st.activeConns -= 1;
+
+            const auto& srv = cand.runtime->group.servers[cand.nodeIndex];
+            if (failed)
+            {
+                st.failCount += 1;
+                st.failTimeoutMs = srv.failTimeoutMs > 0 ? srv.failTimeoutMs : 10000;
+                const int maxF = srv.maxFails > 0 ? srv.maxFails : 1;
+                if (st.failCount >= maxF)
+                {
+                    st.unhealthy = true;
+                    st.failTimer.start();
+                }
             }
             else
-#else
-            if (useTls)
             {
-                clientSocket.write(HttpResponse(502, "Bad Gateway: SSL support disabled").serialize(true));
-                return;
+                st.failCount = 0;
+                st.unhealthy = false;
             }
-#endif
-            {
-                auto tcp = std::make_unique<TcpSocket>();
-                if (!tcp->connectToHost(host, port, rule.options.connectTimeoutMs))
-                {
-                    clientSocket.write(HttpResponse(502, "Bad Gateway: upstream unreachable").serialize(true));
-                    return;
-                }
-                upstreamSocket = std::move(tcp);
-            }
+        }
 
-            // Cap internal socket read buffers to 64 KiB so large HLS/MP4 segments stream without inflating glibc arenas.
-            upstreamSocket->setReadBufferSize(65536);
-            clientSocket.setReadBufferSize(65536);
-
-            const String upgradeVal = req.header("Upgrade");
-            const String connVal = req.header("Connection");
-            const bool isWebSocketUpgrade =
-                rule.options.allowWebSocketUpgrade &&
-                HttpDetail::equalsIgnoreCase(upgradeVal.view(), "websocket") &&
-                HttpProxyDetail::headerContainsToken(connVal.view(), "Upgrade");
-
-            const String upstreamTarget =
-                HttpProxyDetail::buildUpstreamTarget(req, rule.upstream, rule.options.stripPrefix);
-
+        static String buildUpstreamRequestHeaders(
+            const HttpRequest& req,
+            const TcpSocket& clientSocket,
+            const RouteRule& rule,
+            const Url& candUrl,
+            bool useTls,
+            bool isWebSocketUpgrade,
+            bool wantKeepAlive,
+            StringView upstreamTarget
+        )
+        {
+            const String host = candUrl.host();
+            const uint16 port = candUrl.port(useTls ? 443 : 80);
             String outReq;
             outReq.reserve(1024);
-            outReq += req.method() + " " + upstreamTarget + " HTTP/1.1\r\n";
+            outReq += req.method() + " " + String(upstreamTarget) + " HTTP/1.1\r\n";
 
             const String defaultHost = ((useTls && port == 443) || (!useTls && port == 80))
                                            ? host
@@ -619,9 +921,7 @@ namespace Kite
             {
                 if (HttpDetail::equalsIgnoreCase(kv.first.view(), "Host") ||
                     HttpDetail::equalsIgnoreCase(kv.first.view(), "Content-Length"))
-                {
                     continue;
-                }
                 if (HttpDetail::equalsIgnoreCase(kv.first.view(), "X-Forwarded-For"))
                 {
                     existingForwardedFor = kv.second;
@@ -629,8 +929,23 @@ namespace Kite
                 }
                 if (HttpProxyDetail::isHopByHopHeader(kv.first.view()))
                     continue;
+                bool overridden = false;
+                for (const auto& extra : rule.options.extraHeaders)
+                {
+                    if (HttpDetail::equalsIgnoreCase(extra.first.view(), kv.first.view()))
+                    {
+                        overridden = true;
+                        break;
+                    }
+                }
+                if (!overridden)
+                    outReq += kv.first + ": " + kv.second + "\r\n";
+            }
 
-                outReq += kv.first + ": " + kv.second + "\r\n";
+            for (const auto& extra : rule.options.extraHeaders)
+            {
+                if (!extra.first.isEmpty() && !extra.second.isEmpty())
+                    outReq += extra.first + ": " + extra.second + "\r\n";
             }
 
             if (rule.options.addForwardedHeaders)
@@ -650,40 +965,210 @@ namespace Kite
             if (isWebSocketUpgrade)
             {
                 outReq += "Connection: Upgrade\r\n";
-                outReq += "Upgrade: " + upgradeVal + "\r\n";
+                outReq += "Upgrade: " + req.header("Upgrade") + "\r\n";
             }
             else
             {
-                outReq += "Connection: close\r\n";
+                outReq += wantKeepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
                 if (!req.body().isEmpty() || req.method() == "POST" || req.method() == "PUT" || req.method() == "PATCH")
                     outReq += "Content-Length: " + String::number(req.body().size()) + "\r\n";
             }
-
             outReq += "\r\n";
+            return outReq;
+        }
 
-            if (upstreamSocket->write(outReq.view(), rule.options.ioTimeoutMs) < 0)
+        static std::unique_ptr<TcpSocket> openFreshUpstreamSocket(
+            const String& host,
+            uint16 port,
+            bool useTls,
+            const ProxyOptions& options
+        )
+        {
+#ifdef KITE_ENABLE_SSL
+            if (useTls)
             {
-                clientSocket.write(HttpResponse(502, "Bad Gateway: failed to write request").serialize(true));
+                auto ssl = std::make_unique<SslSocket>();
+                ssl->setPeerVerifyMode(options.verifyUpstreamSsl ? SslSocket::VerifyPeer : SslSocket::VerifyNone);
+                ssl->setServerName(host);
+                if (!ssl->connectToHostEncrypted(host, port, options.connectTimeoutMs))
+                    return nullptr;
+                ssl->setReadBufferSize(65536);
+                return ssl;
+            }
+#else
+            if (useTls)
+                return nullptr;
+#endif
+            auto tcp = std::make_unique<TcpSocket>();
+            if (!tcp->connectToHost(host, port, options.connectTimeoutMs))
+                return nullptr;
+            tcp->setReadBufferSize(65536);
+            return tcp;
+        }
+
+        std::unique_ptr<TcpSocket> sendToCandidate(
+            const UpstreamCandidate& cand,
+            const HttpRequest& req,
+            const TcpSocket& clientSocket,
+            const RouteRule& rule,
+            bool isWebSocketUpgrade,
+            bool wantKeepAlive,
+            String& outPoolKey,
+            bool& outUseTls,
+            String& outUpstreamTarget,
+            ByteArray& outStatusLine,
+            int& outStatusCode
+        )
+        {
+            const String scheme = cand.url.scheme().toLower();
+            outUseTls = (scheme == "https" || scheme == "wss");
+            const String host = cand.url.host();
+            const uint16 port = cand.url.port(outUseTls ? 443 : 80);
+            if (host.isEmpty())
+                return nullptr;
+
+            outPoolKey = scheme + "://" + host + ":" + String::number(port);
+            outUpstreamTarget = HttpProxyDetail::buildUpstreamTarget(req, cand.url, rule.options.stripPrefix);
+            const String outReq = buildUpstreamRequestHeaders(
+                req, clientSocket, rule, cand.url, outUseTls, isWebSocketUpgrade, wantKeepAlive, outUpstreamTarget.view()
+            );
+
+            for (int attempt = 0; attempt < 2; ++attempt)
+            {
+                std::unique_ptr<TcpSocket> sock;
+                bool fromPool = false;
+                if (attempt == 0 && wantKeepAlive)
+                {
+                    sock = upstreamPool.acquire(outPoolKey, rule.options.idleConnectionTimeoutMs);
+                    fromPool = (sock != nullptr);
+                }
+                if (!sock)
+                    sock = openFreshUpstreamSocket(host, port, outUseTls, rule.options);
+                if (!sock)
+                    return nullptr;
+
+                if (sock->write(outReq.view(), rule.options.ioTimeoutMs) < 0 ||
+                    (!req.body().isEmpty() && sock->write(req.body().view(), rule.options.ioTimeoutMs) < 0))
+                {
+                    if (fromPool)
+                        continue;
+                    return nullptr;
+                }
+
+                outStatusLine = sock->readLine(8192, rule.options.ioTimeoutMs);
+                if (outStatusLine.isEmpty())
+                {
+                    if (fromPool)
+                        continue;
+                    return nullptr;
+                }
+
+                outStatusCode = 0;
+                const auto sp1 = outStatusLine.toStringView().trimmed().splitOnce(' ');
+                if (sp1)
+                {
+                    const auto sp2 = sp1.second.trimmed().splitOnce(' ');
+                    outStatusCode = String(sp2.first).toInt();
+                }
+                return sock;
+            }
+            return nullptr;
+        }
+
+        void forwardRequest(const HttpRequest& req, TcpSocket& clientSocket, const RouteRule& rule)
+        {
+            const String clientIpStr = req.peerAddress().toString();
+            if (!globalAcl.isEmpty() && !globalAcl.isAllowed(clientIpStr.view()))
+            {
+                clientSocket.write(HttpResponse(403, "Forbidden").serialize(true));
                 return;
             }
-            if (!req.body().isEmpty() && upstreamSocket->write(req.body().view(), rule.options.ioTimeoutMs) < 0)
+            if (rule.routeAcl && !rule.routeAcl->isEmpty() && !rule.routeAcl->isAllowed(clientIpStr.view()))
             {
-                clientSocket.write(HttpResponse(502, "Bad Gateway: failed to write body").serialize(true));
-                return;
-            }
-            const ByteArray statusLine = upstreamSocket->readLine(8192, rule.options.ioTimeoutMs);
-            if (statusLine.isEmpty())
-            {
-                clientSocket.write(HttpResponse(504, "Gateway Timeout").serialize(true));
+                clientSocket.write(HttpResponse(403, "Forbidden").serialize(true));
                 return;
             }
 
+            std::shared_ptr<LeakyBucketRateLimiter> globalLimiterCopy;
+            AuthGuard guardCopy;
+            {
+                MutexLocker lock(mutex);
+                globalLimiterCopy = globalLimiter;
+                guardCopy = authGuard;
+            }
+
+            int retryAfter = 0;
+            if (globalLimiterCopy && !globalLimiterCopy->allow(clientIpStr.view(), &retryAfter))
+            {
+                HttpResponse resp(429, "Too Many Requests");
+                resp.setHeader("Retry-After", String::number(retryAfter));
+                clientSocket.write(resp.serialize(true));
+                return;
+            }
+            if (rule.routeLimiter && !rule.routeLimiter->allow(clientIpStr.view(), &retryAfter))
+            {
+                HttpResponse resp(429, "Too Many Requests");
+                resp.setHeader("Retry-After", String::number(retryAfter));
+                clientSocket.write(resp.serialize(true));
+                return;
+            }
+
+            if (guardCopy && !guardCopy(req))
+            {
+                clientSocket.write(HttpResponse(401, "Unauthorized").serialize(true));
+                return;
+            }
+
+            clientSocket.setReadBufferSize(65536);
+
+            const String upgradeVal = req.header("Upgrade");
+            const String connVal = req.header("Connection");
+            const bool isWebSocketUpgrade =
+                rule.options.allowWebSocketUpgrade &&
+                HttpDetail::equalsIgnoreCase(upgradeVal.view(), "websocket") &&
+                HttpProxyDetail::headerContainsToken(connVal.view(), "Upgrade");
+
+            const List<UpstreamCandidate> candidates = selectUpstreamCandidates(rule);
+            if (candidates.isEmpty())
+            {
+                clientSocket.write(HttpResponse(502, "Bad Gateway: empty upstream").serialize(true));
+                return;
+            }
+
+            const bool wantKeepAlive = !isWebSocketUpgrade && rule.options.keepAliveUpstream;
+            std::unique_ptr<TcpSocket> upstreamSocket;
+            UpstreamCandidate activeCandidate;
+            String poolKey;
+            bool useTls = false;
+            String upstreamTarget;
+            ByteArray statusLine;
             int statusCode = 0;
-            const auto sp1 = statusLine.toStringView().trimmed().splitOnce(' ');
-            if (sp1)
+
+            for (sizetype candIdx = 0; candIdx < candidates.size(); ++candIdx)
             {
-                const auto sp2 = sp1.second.trimmed().splitOnce(' ');
-                statusCode = String(sp2.first).toInt();
+                const UpstreamCandidate& cand = candidates[candIdx];
+                const bool hasNext = rule.options.failoverOnError && (candIdx + 1 < candidates.size());
+                markCandidateStart(cand);
+                upstreamSocket = sendToCandidate(
+                    cand, req, clientSocket, rule, isWebSocketUpgrade, wantKeepAlive, poolKey, useTls, upstreamTarget,
+                    statusLine, statusCode
+                );
+                if (!upstreamSocket)
+                {
+                    markCandidateFinished(cand, true);
+                    if (hasNext)
+                        continue;
+                    clientSocket.write(HttpResponse(502, "Bad Gateway: upstream unreachable").serialize(true));
+                    return;
+                }
+                if ((statusCode == 502 || statusCode == 504) && hasNext)
+                {
+                    upstreamSocket.reset();
+                    markCandidateFinished(cand, true);
+                    continue;
+                }
+                activeCandidate = cand;
+                break;
             }
 
             String respHeaderBlock;
@@ -691,6 +1176,7 @@ namespace Kite
             respHeaderBlock += statusLine.toString();
 
             bool upstreamChunked = false;
+            bool upstreamSentClose = false;
             bool hasContentLength = false;
             sizetype contentLength = 0;
             bool upstreamHasContentEncoding = false;
@@ -703,6 +1189,7 @@ namespace Kite
                 const ByteArray line = upstreamSocket->readLine(8192, rule.options.ioTimeoutMs);
                 if (line.isEmpty())
                 {
+                    markCandidateFinished(activeCandidate, true);
                     clientSocket.write(HttpResponse(502, "Bad Gateway: truncated upstream headers").serialize(true));
                     return;
                 }
@@ -717,8 +1204,13 @@ namespace Kite
                 const StringView hName = cut.first.trimmed();
                 const StringView hVal = cut.second.trimmed();
 
-                if (HttpDetail::equalsIgnoreCase(hName, "Transfer-Encoding") &&
-                    HttpDetail::equalsIgnoreCase(hVal, "chunked"))
+                if (HttpDetail::equalsIgnoreCase(hName, "Connection") &&
+                    HttpProxyDetail::headerContainsToken(hVal, "close"))
+                {
+                    upstreamSentClose = true;
+                }
+                else if (HttpDetail::equalsIgnoreCase(hName, "Transfer-Encoding") &&
+                         HttpDetail::equalsIgnoreCase(hVal, "chunked"))
                 {
                     upstreamChunked = true;
                 }
@@ -845,6 +1337,10 @@ namespace Kite
                     if (clientSocket.write(respHeaderBlock.view(), rule.options.ioTimeoutMs) >= 0)
                         clientSocket.write(rawUpstream.view(), rule.options.ioTimeoutMs);
                 }
+                const bool transferComplete = (rawUpstream.size() == contentLength);
+                markCandidateFinished(activeCandidate, !transferComplete);
+                if (wantKeepAlive && transferComplete && !upstreamSentClose && !shutdownFlag.load())
+                    upstreamPool.release(poolKey, std::move(upstreamSocket), rule.options.maxIdleConnectionsPerHost);
                 clientSocket.disconnectFromHost();
                 return;
             }
@@ -935,6 +1431,7 @@ namespace Kite
             {
                 Array<char, 16384> streamBuf{};
                 sizetype remaining = contentLength;
+                bool clientWriteOk = true;
                 while (remaining > 0 && !shutdownFlag.load())
                 {
                     const sizetype toRead = std::min<sizetype>(remaining, streamBuf.size());
@@ -942,9 +1439,18 @@ namespace Kite
                     if (n == 0)
                         break;
                     if (clientSocket.write(streamBuf.data(), n, rule.options.ioTimeoutMs) < 0)
+                    {
+                        clientWriteOk = false;
                         break;
+                    }
                     remaining -= n;
                 }
+                const bool transferComplete = (remaining == 0);
+                markCandidateFinished(activeCandidate, !transferComplete);
+                if (wantKeepAlive && transferComplete && clientWriteOk && !upstreamSentClose && !shutdownFlag.load())
+                    upstreamPool.release(poolKey, std::move(upstreamSocket), rule.options.maxIdleConnectionsPerHost);
+                clientSocket.disconnectFromHost();
+                return;
             }
             else if (!useTls && !clientSocket.isEncrypted())
             {
@@ -971,9 +1477,13 @@ namespace Kite
 
         Mutex mutex;
         List<RouteRule> rules;
+        HashMap<String, std::shared_ptr<UpstreamGroupRuntime>> upstreams;
+        AccessControlList globalAcl;
+        std::shared_ptr<LeakyBucketRateLimiter> globalLimiter;
         AuthGuard authGuard;
         AccessLogger accessLogger;
         AtomicBool shutdownFlag{false};
+        HttpProxyDetail::UpstreamConnectionPool upstreamPool;
         HttpProxyDetail::TunnelMultiplexer tunnelMux;
     };
 } // namespace Kite
