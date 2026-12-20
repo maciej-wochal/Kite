@@ -5,6 +5,7 @@
 
 #include "ByteArray.h"
 #include "Compression.h"
+#include "File.h"
 #include "Json.h"
 #include "String.h"
 #include "Url.h"
@@ -706,6 +707,38 @@ namespace Kite
             MutexLocker lock(lifecycleMutex);
             certFile = String(certificateFilePath);
             keyFile = String(privateKeyFilePath);
+            lastSslError.clear();
+        }
+
+        bool isSslEnabled() const noexcept
+        {
+            MutexLocker lock(lifecycleMutex);
+            return !certFile.isEmpty() && !keyFile.isEmpty();
+        }
+
+        bool listenSsl(
+            const HostAddress& address,
+            uint16 port,
+            StringView certificateFilePath,
+            StringView privateKeyFilePath,
+            int backlog = 128
+        )
+        {
+            setSslCertificate(certificateFilePath, privateKeyFilePath);
+            return listen(address, port, backlog);
+        }
+
+        bool listenSsl(
+            const HostAddress& address,
+            int port,
+            StringView certificateFilePath,
+            StringView privateKeyFilePath,
+            int backlog = 128
+        )
+        {
+            if (port < 0 || port > 65535)
+                return false;
+            return listenSsl(address, static_cast<uint16>(port), certificateFilePath, privateKeyFilePath, backlog);
         }
 
         bool isListening() const noexcept
@@ -720,6 +753,8 @@ namespace Kite
 
         String errorString() const
         {
+            if (!lastSslError.isEmpty())
+                return lastSslError;
             return tcpServer.errorString();
         }
 
@@ -863,6 +898,32 @@ namespace Kite
         {
             MutexLocker lock(lifecycleMutex);
             stopLocked();
+            lastSslError.clear();
+
+            if (!certFile.isEmpty() || !keyFile.isEmpty())
+            {
+#ifndef KITE_ENABLE_SSL
+                lastSslError = "SSL support is disabled in this Kite build (KITE_ENABLE_SSL=OFF)";
+                return false;
+#else
+                if (certFile.isEmpty() || keyFile.isEmpty())
+                {
+                    lastSslError = "Both SSL certificate and private key paths must be provided";
+                    return false;
+                }
+                if (!File::exists(certFile))
+                {
+                    lastSslError = "SSL certificate file not found: " + certFile;
+                    return false;
+                }
+                if (!File::exists(keyFile))
+                {
+                    lastSslError = "SSL private key file not found: " + keyFile;
+                    return false;
+                }
+#endif
+            }
+
             if (!tcpServer.listen(address, port, backlog))
                 return false;
 
@@ -1471,8 +1532,9 @@ namespace Kite
         AtomicSize maxPendingConnections{256};
         String certFile;
         String keyFile;
+        String lastSslError;
 
-        Mutex lifecycleMutex;
+        mutable Mutex lifecycleMutex;
         Mutex routesMutex;
         List<RouteEntry> routes;
         Handler notFoundHandler;

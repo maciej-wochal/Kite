@@ -81,7 +81,11 @@ int main(int argc, char** argv)
     CommandLineParser cli;
     cli.setApplicationDescription("Kite full nginx replacement: static root + /index.html, /api/, /webrtc/, /hls/, /player/.");
     cli.addHelpOption();
-    cli.option("-p,--port", "Public listen port (default: 40000).", "40000");
+    cli.option("-p,--port", "Public HTTP listen port (default: 40000).", "40000");
+    cli.option("--ssl-port", "Public HTTPS listen port when --ssl-cert and --ssl-key are set (default: 40443).", "40443");
+    cli.option("--ssl-cert", "Path to PEM certificate chain (e.g. Certbot fullchain.pem).", "");
+    cli.option("--ssl-key", "Path to PEM private key (e.g. Certbot privkey.pem).", "");
+    cli.flag("--redirect-http-to-https", "Redirect all HTTP requests with 301 to https://$host$request_uri.");
     cli.option("-t,--threads", "Worker thread pool size (default: 64).", "64");
     cli.option("-r,--root", "Static web root directory (default: /var/www/html).", "/var/www/html");
     cli.option("--app-upstream", "Upstream for /index.html and /api/ (default: http://127.0.0.1:8080).", "http://127.0.0.1:8080");
@@ -93,6 +97,12 @@ int main(int argc, char** argv)
         return 1;
 
     const uint16 listenPort = static_cast<uint16>(cli.intValue("port", 40000));
+    const uint16 sslPort = static_cast<uint16>(cli.intValue("ssl-port", 40443));
+    const String sslCert = cli.value("ssl-cert");
+    const String sslKey = cli.value("ssl-key");
+    const bool hasSsl = not sslCert.isEmpty() and not sslKey.isEmpty();
+    const bool redirectToHttps = hasSsl and cli.isSet("redirect-http-to-https");
+
     const int64 rawThreads = cli.intValue("threads", 64);
     const sizetype threadCount = static_cast<sizetype>(rawThreads > 0 ? rawThreads : 1);
     String webRoot = cli.value("root");
@@ -101,6 +111,9 @@ int main(int argc, char** argv)
 
     HttpServer server;
     server.setThreadPoolSize(threadCount);
+
+    HttpServer httpsServer;
+    httpsServer.setThreadPoolSize(threadCount);
 
     HttpProxy proxy;
 
@@ -130,13 +143,44 @@ int main(int argc, char** argv)
     {
         println("[proxy] {} {} -> {} [HTTP {}]", method, clientPath, upstreamTarget, status);
     });
-    proxy.attachTo(server);
 
-    // 6. location / { try_files $uri $uri/ =404; }
-    server.setNotFoundHandler([webRoot](const HttpRequest& req) -> HttpResponse
+    auto staticFallback = [webRoot](const HttpRequest& req) -> HttpResponse
     {
         return serveStaticTryFiles(req, webRoot);
-    });
+    };
+
+    if (hasSsl)
+    {
+        proxy.attachTo(httpsServer);
+        httpsServer.setNotFoundHandler(staticFallback);
+        if (not httpsServer.listenSsl(HostAddress::Any, sslPort, sslCert, sslKey))
+        {
+            eprintln("Failed to listen HTTPS on port {}: {}", sslPort, httpsServer.errorString());
+            return 1;
+        }
+    }
+
+    if (redirectToHttps)
+    {
+        server.setNotFoundHandler([sslPort](const HttpRequest& req) -> HttpResponse
+        {
+            String host = req.header("Host");
+            if (host.isEmpty())
+                host = "localhost";
+            const auto colonCut = host.view().splitOnce(':');
+            const String hostOnly = colonCut ? String(colonCut.first) : host;
+            const String portSuffix = (sslPort == 443) ? String() : (":" + String::number(sslPort));
+
+            HttpResponse resp(301, "Moved Permanently");
+            resp.setHeader("Location", "https://" + hostOnly + portSuffix + req.rawTarget());
+            return resp;
+        });
+    }
+    else
+    {
+        proxy.attachTo(server);
+        server.setNotFoundHandler(staticFallback);
+    }
 
     if (not server.listen(HostAddress::Any, listenPort))
     {
@@ -144,7 +188,12 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    println("Kite Edge Server listening on http://0.0.0:{} (threads: {})", server.serverPort(), threadCount);
+    println(
+        "Kite Edge Server listening on http://0.0.0.0:{} (threads: {}, redirect_https: {})",
+        server.serverPort(), threadCount, redirectToHttps ? "on" : "off"
+    );
+    if (hasSsl)
+        println("Kite Edge Server listening on https://0.0.0:{}", httpsServer.serverPort());
     println("  root            -> {} (try_files $uri $uri/ =404)", webRoot);
     println("  /index.html     -> {} (keep path)", cli.value("app-upstream"));
     println("  /api/*          -> {} (keep path)", cli.value("app-upstream"));

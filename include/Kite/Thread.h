@@ -13,11 +13,14 @@
 #    ifndef WIN32_LEAN_AND_MEAN
 #        define WIN32_LEAN_AND_MEAN
 #    endif
+#    include <process.h>
 #    include <windows.h>
 #else
 #    include <ctime>
 #    if defined(__linux__) && defined(__GLIBC__)
 #        include <malloc.h>
+#    elif defined(__APPLE__)
+#        include <malloc/malloc.h>
 #    endif
 #endif
 #if !defined(_WIN32)
@@ -740,15 +743,39 @@ namespace Kite
                 runningFlag.store(false);
             };
 
-#if !defined(_WIN32)
             const sizetype reqStack = stackSizeBytes.load();
             if (reqStack > 0)
             {
-                struct PosixLaunchCtx
+                struct CustomStackCtx
                 {
                     decltype(entryLambda) fn;
                 };
-                auto* ctx = new PosixLaunchCtx{std::move(entryLambda)};
+                auto* ctx = new CustomStackCtx{std::move(entryLambda)};
+#ifdef _WIN32
+                const unsigned stackArg = reqStack > static_cast<sizetype>(0x7FFFFFFFu)
+                                              ? 0x7FFFFFFFu
+                                              : static_cast<unsigned>(reqStack);
+                unsigned tid = 0;
+                const uintptr_t h = ::_beginthreadex(
+                    nullptr,
+                    stackArg,
+                    [](void* arg) -> unsigned
+                    {
+                        std::unique_ptr<CustomStackCtx> holder(static_cast<CustomStackCtx*>(arg));
+                        holder->fn();
+                        return 0u;
+                    },
+                    ctx,
+                    STACK_SIZE_PARAM_IS_A_RESERVATION,
+                    &tid
+                );
+                if (h != 0)
+                {
+                    winHandle = reinterpret_cast<HANDLE>(h);
+                    winThreadId = static_cast<DWORD>(tid);
+                    return;
+                }
+#else
                 pthread_attr_t attr;
                 ::pthread_attr_init(&attr);
                 const sizetype minStack = static_cast<sizetype>(PTHREAD_STACK_MIN);
@@ -761,7 +788,7 @@ namespace Kite
                     &attr,
                     [](void* arg) -> void*
                     {
-                        std::unique_ptr<PosixLaunchCtx> holder(static_cast<PosixLaunchCtx*>(arg));
+                        std::unique_ptr<CustomStackCtx> holder(static_cast<CustomStackCtx*>(arg));
                         holder->fn();
                         return nullptr;
                     },
@@ -774,9 +801,12 @@ namespace Kite
                     hasPosixHandle = true;
                     return;
                 }
-                delete ctx;
-            }
 #endif
+                auto fallbackFn = std::move(ctx->fn);
+                delete ctx;
+                worker = std::thread(std::move(fallbackFn));
+                return;
+            }
             worker = std::thread(std::move(entryLambda));
         }
 
@@ -819,14 +849,29 @@ namespace Kite
 
         void wait()
         {
-#if !defined(_WIN32)
+#ifdef _WIN32
+            HANDLE winToJoin = nullptr;
+#else
             pthread_t ptToJoin{};
             bool joinPosix = false;
 #endif
             std::thread toJoin;
             {
                 MutexLocker lock(stopMutex);
-#if !defined(_WIN32)
+#ifdef _WIN32
+                if (winHandle != nullptr)
+                {
+                    winToJoin = winHandle;
+                    winHandle = nullptr;
+                    const DWORD curTid = ::GetCurrentThreadId();
+                    if (currentThreadSlot() == this || curTid == winThreadId)
+                    {
+                        ::CloseHandle(winToJoin);
+                        return;
+                    }
+                }
+                else
+#else
                 if (hasPosixHandle)
                 {
                     hasPosixHandle = false;
@@ -851,7 +896,14 @@ namespace Kite
                     toJoin = std::move(worker);
                 }
             }
-#if !defined(_WIN32)
+#ifdef _WIN32
+            if (winToJoin != nullptr)
+            {
+                ::WaitForSingleObject(winToJoin, INFINITE);
+                ::CloseHandle(winToJoin);
+                return;
+            }
+#else
             if (joinPosix)
             {
                 ::pthread_join(ptToJoin, nullptr);
@@ -1031,7 +1083,10 @@ namespace Kite
 
         std::function<void()> task;
         std::thread worker;
-#if !defined(_WIN32)
+#ifdef _WIN32
+        HANDLE winHandle = nullptr;
+        DWORD winThreadId = 0;
+#else
         pthread_t posixHandle{};
         bool hasPosixHandle = false;
 #endif
@@ -1342,6 +1397,10 @@ namespace Kite
         {
 #if defined(__linux__) && defined(__GLIBC__)
             ::malloc_trim(0);
+#elif defined(__APPLE__)
+            ::malloc_zone_pressure_relief(nullptr, 0);
+#elif defined(_WIN32)
+            ::HeapCompact(::GetProcessHeap(), 0);
 #endif
         }
 

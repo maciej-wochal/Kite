@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <Kite/Dir.h>
+#include <Kite/File.h>
 #include <Kite/Format.h>
 #include <Kite/HttpClient.h>
 #include <Kite/HttpProxy.h>
 #include <Kite/HttpServer.h>
 #include <Kite/WebSocket.h>
+
+#ifdef KITE_ENABLE_SSL
+#    include <openssl/bio.h>
+#    include <openssl/pem.h>
+#    include <openssl/rsa.h>
+#    include <openssl/x509.h>
+#endif
 
 using namespace Kite;
 
@@ -286,6 +295,100 @@ static int testMultiplexedTunnelsOnSingleWorkerThread()
     return 0;
 }
 
+#ifdef KITE_ENABLE_SSL
+static bool generateTestSelfSignedCert(const String& certFile, const String& keyFile)
+{
+    EVP_PKEY* pkey = ::EVP_RSA_gen(2048);
+    if (!pkey)
+        return false;
+
+    X509* x509 = ::X509_new();
+    ::ASN1_INTEGER_set(::X509_get_serialNumber(x509), 1);
+    ::X509_gmtime_adj(::X509_getm_notBefore(x509), 0);
+    ::X509_gmtime_adj(::X509_getm_notAfter(x509), 3600);
+    ::X509_set_pubkey(x509, pkey);
+
+    X509_NAME* name = ::X509_get_subject_name(x509);
+    ::X509_NAME_add_entry_by_txt(
+        name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0
+    );
+    ::X509_set_issuer_name(x509, name);
+    ::X509_sign(x509, pkey, ::EVP_sha256());
+
+    BIO* keyBio = ::BIO_new(::BIO_s_mem());
+    BIO* certBio = ::BIO_new(::BIO_s_mem());
+    bool ok = false;
+    if (keyBio != nullptr && certBio != nullptr &&
+        ::PEM_write_bio_PrivateKey(keyBio, pkey, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
+        ::PEM_write_bio_X509(certBio, x509) == 1)
+    {
+        char* keyPtr = nullptr;
+        const long keyLen = ::BIO_get_mem_data(keyBio, &keyPtr);
+        char* certPtr = nullptr;
+        const long certLen = ::BIO_get_mem_data(certBio, &certPtr);
+        if (keyLen > 0 && certLen > 0)
+        {
+            ok = File::writeBytes(keyFile, ByteArray(keyPtr, static_cast<Kite::sizetype>(keyLen))) &&
+                 File::writeBytes(certFile, ByteArray(certPtr, static_cast<Kite::sizetype>(certLen)));
+        }
+    }
+    if (keyBio)
+        ::BIO_free(keyBio);
+    if (certBio)
+        ::BIO_free(certBio);
+
+    ::X509_free(x509);
+    ::EVP_PKEY_free(pkey);
+    return ok;
+}
+
+static int testHttpsEdgeTerminationAndForwardedProto()
+{
+    const String tmpDir = Dir::tempPath();
+    const String certPath = tmpDir + "/kite_http_proxy_ssl_cert.pem";
+    const String keyPath = tmpDir + "/kite_http_proxy_ssl_key.pem";
+    CHECK(generateTestSelfSignedCert(certPath, keyPath));
+
+    HttpServer backend;
+    backend.setThreadPoolSize(2);
+    String seenProto;
+    backend.get("/api/secure-check", [&](const HttpRequest& req) -> HttpResponse
+    {
+        seenProto = req.header("X-Forwarded-Proto");
+        return HttpResponse::ok("tls-terminated-ok", "text/plain");
+    });
+    CHECK(backend.listen(HostAddress::LocalHost, 0));
+
+    HttpServer httpsEdge;
+    httpsEdge.setThreadPoolSize(2);
+    HttpProxy proxy;
+    ProxyOptions opts;
+    opts.stripPrefix = false;
+    proxy.route("/api/*", String("http://127.0.0.1:") + String::number(backend.serverPort()), opts);
+    proxy.attachTo(httpsEdge);
+
+    CHECK(!httpsEdge.listenSsl(HostAddress::LocalHost, 0, tmpDir + "/missing_cert.pem", keyPath));
+    CHECK(!httpsEdge.errorString().isEmpty());
+    CHECK(httpsEdge.listenSsl(HostAddress::LocalHost, 0, certPath, keyPath));
+    CHECK(httpsEdge.isSslEnabled());
+
+    const auto resp = Kite::Get(
+        String("https://127.0.0.1:") + String::number(httpsEdge.serverPort()) + "/api/secure-check",
+        VerifySsl{false}
+    );
+
+    httpsEdge.stop();
+    backend.stop();
+    File::remove(certPath);
+    File::remove(keyPath);
+
+    CHECK(resp.statusCode == 200);
+    CHECK(resp.body == "tls-terminated-ok");
+    CHECK(seenProto == "https");
+    return 0;
+}
+#endif
+
 int main()
 {
     int rc = testHttpAndHlsStreamingProxy();
@@ -299,6 +402,12 @@ int main()
     rc = testMultiplexedTunnelsOnSingleWorkerThread();
     if (rc != 0)
         return rc;
+
+#ifdef KITE_ENABLE_SSL
+    rc = testHttpsEdgeTerminationAndForwardedProto();
+    if (rc != 0)
+        return rc;
+#endif
 
     return 0;
 }
