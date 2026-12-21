@@ -411,10 +411,7 @@ namespace Kite
                 {
                     MutexLocker lock(mutex);
                     if (sessions.isEmpty())
-                    {
-                        loopThread.reset();
                         return;
-                    }
 
                     pfds.reserve(sessions.size() * 2);
                     for (const auto& s : sessions)
