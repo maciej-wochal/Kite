@@ -149,7 +149,11 @@ static int testInteractivePkceAndReverseProxyFlow()
     CHECK(authRes.token.accessToken == "access_initial_1");
     CHECK(authRes.token.refreshToken == "refresh_persistent_xyz");
     CHECK(!authRes.token.isExpired());
+#ifdef KITE_ENABLE_SSL
     CHECK(capturedMethod == "S256");
+#else
+    CHECK(capturedMethod == "plain");
+#endif
     CHECK(!capturedChallenge.isEmpty());
     CHECK(!capturedVerifier.isEmpty());
     CHECK(capturedRedirectUri.startsWith("http://127.0.0.1:"));

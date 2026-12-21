@@ -310,6 +310,7 @@ int main()
     CHECK(!WebServerConfig::validateFile(badCidr, &semErr));
     CHECK(semErr.contains("CIDR"));
 
+#ifdef KITE_ENABLE_SSL
     // 4e) Mismatched TLS certificate and private key PEM files are rejected
     const String badCert = tmpRoot + "/bad_cert.pem";
     const String badKey = tmpRoot + "/bad_key.pem";
@@ -321,6 +322,7 @@ int main()
         "http { server { listen 443 ssl; ssl_certificate \"" + badCert + "\"; ssl_certificate_key \"" + badKey + "\"; location / { return 200 ok; } } }\n"
     );
     CHECK(!WebServerConfig::validateFile(badTls, &semErr));
+#endif
 
     // 4f) Undefined `limit_req zone=...` is rejected, while valid `limit_req_zone` + `limit_req` enforces 429 rate limiting
     const String badRateZone = tmpRoot + "/bad_rate_zone.conf";
