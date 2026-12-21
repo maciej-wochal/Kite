@@ -40,14 +40,14 @@ namespace Kite
             values.insert(std::move(key), std::move(val));
         }
 
-        bool containsKey(const String& key) const
+        bool containsKey(StringView key) const
         {
-            return values.contains(key);
+            return values.contains(key.toString());
         }
 
-        String valueOf(const String& key, const String& defaultValue = {}) const
+        String valueOf(StringView key, StringView defaultValue = {}) const
         {
-            return values.value(key, defaultValue);
+            return values.value(key.toString(), defaultValue.toString());
         }
 
         static String get(StringView name, StringView defaultValue = {})

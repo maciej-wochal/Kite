@@ -439,7 +439,7 @@ namespace Kite
             return exchangeToken(config, form);
         }
 
-        static OAuth2Result refresh(const OAuth2Config& config, const String& refreshToken)
+        static OAuth2Result refresh(const OAuth2Config& config, StringView refreshToken)
         {
             OAuth2Result res;
             if (config.tokenEndpoint.isEmpty() || config.clientId.isEmpty() || refreshToken.isEmpty())
@@ -448,14 +448,15 @@ namespace Kite
                 return res;
             }
 
+            const String refreshStr = refreshToken.toString();
             List<Pair<String, String>> form;
             form.emplace_back("grant_type", "refresh_token");
-            form.emplace_back("refresh_token", refreshToken);
+            form.emplace_back("refresh_token", refreshStr);
             form.emplace_back("client_id", config.clientId);
             if (!config.clientSecret.isEmpty())
                 form.emplace_back("client_secret", config.clientSecret);
 
-            return exchangeToken(config, form, refreshToken);
+            return exchangeToken(config, form, refreshStr);
         }
 
     private:

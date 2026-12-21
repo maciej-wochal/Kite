@@ -1334,7 +1334,7 @@ namespace Kite
             return ByteArray(toXml(format, includeDeclaration));
         }
 
-        static XmlDocument fromFile(const String& path, XmlParseError* error = nullptr)
+        static XmlDocument fromFile(StringView path, XmlParseError* error = nullptr)
         {
             bool ok = false;
             const String content = File::readText(path, &ok);
@@ -1342,7 +1342,7 @@ namespace Kite
             {
                 XmlDocument doc;
                 doc.lastErr.hasError = true;
-                doc.lastErr.message = "Cannot open XML file: " + path;
+                doc.lastErr.message = "Cannot open XML file: " + path.toString();
                 if (error)
                     *error = doc.lastErr;
                 return doc;
@@ -1350,7 +1350,7 @@ namespace Kite
             return fromXml(content, error);
         }
 
-        bool toFile(const String& path, XmlFormat format = Indented, bool includeDeclaration = true) const
+        bool toFile(StringView path, XmlFormat format = Indented, bool includeDeclaration = true) const
         {
             return File::writeText(path, toXml(format, includeDeclaration));
         }
@@ -1446,7 +1446,7 @@ namespace Kite
             return !envelope.isNull() && envelope.matchesName("Envelope", true) && body() != nullptr;
         }
 
-        String contentType(const String& action = {}) const
+        String contentType(StringView action = {}) const
         {
             if (ver == Soap11)
                 return "text/xml; charset=utf-8";
@@ -1455,7 +1455,7 @@ namespace Kite
             return String("application/soap+xml; charset=utf-8; action=\"") + action + "\"";
         }
 
-        void addNamespace(const String& nsPrefix, const String& uri)
+        void addNamespace(StringView nsPrefix, StringView uri)
         {
             if (nsPrefix.isEmpty())
                 envelope.setAttribute("xmlns", uri);
@@ -1494,7 +1494,7 @@ namespace Kite
             return b->addChild(std::move(element));
         }
 
-        XmlElement& addBodyElement(const String& name, const String& textValue = {})
+        XmlElement& addBodyElement(StringView name, StringView textValue = {})
         {
             return addBodyElement(XmlElement(name, textValue));
         }

@@ -1463,6 +1463,8 @@ namespace Kite
             return arg(value.toStdStringView());
         }
 
+        String arg(StringView value) const;
+
         String arg(const char* value) const
         {
             return arg(std::string_view(value ? value : ""));
@@ -2858,6 +2860,11 @@ namespace Kite
         return !(rhs == lhs);
     }
 
+    inline String String::arg(StringView value) const
+    {
+        return arg(value.toStdStringView());
+    }
+
     /// @brief Zero-copy list of StringView slices produced by String::splitView().
     ///
     /// @code
@@ -3474,9 +3481,11 @@ namespace Kite
             return lastIndexOf(value, npos, cs);
         }
 
-        size_t count(const String& value) const
+        size_t count(StringView value) const noexcept
         {
-            return std::count(begin(), end(), value);
+            return static_cast<size_t>(std::count_if(begin(), end(), [value](const String& item) noexcept {
+                return item.view() == value;
+            }));
         }
 
         void swap(StringList& other) noexcept
