@@ -2375,6 +2375,41 @@ namespace Kite
             );
         }
 
+        static bool civilTmFromUnixSeconds(int64 unixSecs, std::tm& out) noexcept
+        {
+            std::memset(&out, 0, sizeof(std::tm));
+            constexpr int64 kSecsPerDay = 86400;
+            int64 days = unixSecs / kSecsPerDay;
+            int64 rem = unixSecs % kSecsPerDay;
+            if (rem < 0)
+            {
+                rem += kSecsPerDay;
+                --days;
+            }
+
+            const std::chrono::sys_days sysDays{std::chrono::days{days}};
+            const std::chrono::year_month_day ymd{sysDays};
+            if (!ymd.ok())
+                return false;
+
+            const int year = static_cast<int>(ymd.year());
+            const unsigned month = static_cast<unsigned>(ymd.month());
+            const unsigned day = static_cast<unsigned>(ymd.day());
+            const std::chrono::weekday wd{sysDays};
+            const std::chrono::sys_days jan1{ymd.year() / std::chrono::January / 1};
+
+            out.tm_year = year - 1900;
+            out.tm_mon = static_cast<int>(month) - 1;
+            out.tm_mday = static_cast<int>(day);
+            out.tm_wday = static_cast<int>(wd.c_encoding());
+            out.tm_yday = static_cast<int>((sysDays - jan1).count());
+            out.tm_hour = static_cast<int>(rem / 3600);
+            out.tm_min = static_cast<int>((rem % 3600) / 60);
+            out.tm_sec = static_cast<int>(rem % 60);
+            out.tm_isdst = 0;
+            return true;
+        }
+
         bool toSpecTm(std::tm& out) const noexcept
         {
             if (!valid)
@@ -2383,13 +2418,8 @@ namespace Kite
                 return toUtcTm(out);
             if (spec == OffsetFromUTC || spec == TimeZoneSpec)
             {
-                const int off = offsetFromUtc();
-                const std::time_t shifted = floorTimeT() + static_cast<std::time_t>(off);
-#ifdef _WIN32
-                return gmtime_s(&out, &shifted) == 0;
-#else
-                return gmtime_r(&shifted, &out) != nullptr;
-#endif
+                const int64 shifted = static_cast<int64>(floorTimeT()) + static_cast<int64>(offsetFromUtc());
+                return civilTmFromUnixSeconds(shifted, out);
             }
             return toLocalTm(out);
         }
@@ -2410,12 +2440,7 @@ namespace Kite
         {
             if (!valid)
                 return false;
-            const std::time_t timestamp = floorTimeT();
-#ifdef _WIN32
-            return gmtime_s(&out, &timestamp) == 0;
-#else
-            return gmtime_r(&timestamp, &out) != nullptr;
-#endif
+            return civilTmFromUnixSeconds(static_cast<int64>(floorTimeT()), out);
         }
 
         DateTime shiftedBy(TimePoint::duration amount) const
