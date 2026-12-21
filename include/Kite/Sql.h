@@ -570,7 +570,13 @@ namespace Kite
                     ++p;
                 }
                 if (subMsMicros > 0)
-                    parsed.setTime(parsed.toTimePoint() + std::chrono::microseconds(subMsMicros));
+                {
+                    parsed = DateTime(
+                        parsed.toTimePoint() + std::chrono::microseconds(subMsMicros),
+                        parsed.timeSpec(),
+                        parsed.offsetFromUtc()
+                    );
+                }
             }
             return parsed;
         }

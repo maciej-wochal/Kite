@@ -693,48 +693,60 @@ namespace Kite
 
             bool connected = false;
             bool canceledDuringConnect = isCanceled();
-            for (struct addrinfo* ptr = res; ptr != nullptr && !canceledDuringConnect; ptr = ptr->ai_next)
+            // Prefer IPv4 (AF_INET) candidates before IPv6 (AF_INET6) so dual-stack hostnames
+            // like "localhost" connect immediately to 127.0.0.1 servers on Windows without waiting
+            // ~2s for ::1 SYN-RST timeout first.
+            for (int familyPass = 0; familyPass < 2 && !connected && !canceledDuringConnect; ++familyPass)
             {
-                Detail::SocketHandle candidate = ::socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
-                if (candidate == Detail::kInvalidSocket)
-                    continue;
-
-                Detail::setSocketCloseOnExec(candidate);
-                Detail::setSocketNonBlocking(candidate, true);
-                currentState.store(ConnectingState);
-
-                const int rc = ::connect(candidate, ptr->ai_addr, static_cast<socklen_t>(ptr->ai_addrlen));
-                if (rc == 0)
+                for (struct addrinfo* ptr = res; ptr != nullptr && !canceledDuringConnect; ptr = ptr->ai_next)
                 {
-                    sock.store(candidate);
-                    connected = true;
-                    break;
-                }
+                    if ((familyPass == 0 && ptr->ai_family != AF_INET) ||
+                        (familyPass == 1 && ptr->ai_family == AF_INET))
+                    {
+                        continue;
+                    }
 
-#ifdef _WIN32
-                const int err = WSAGetLastError();
-                const bool inProgress = (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS);
-#else
-                const bool inProgress = (errno == EINPROGRESS || errno == EWOULDBLOCK);
-#endif
-                if (inProgress &&
-                    waitSocketEventCancelable(candidate, true, timeoutMs, cancelTokenState, canceledDuringConnect))
-                {
-                    int soError = 0;
-                    socklen_t optLen = sizeof(soError);
-                    if (::getsockopt(candidate, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &optLen) ==
-                            0 &&
-                        soError == 0)
+                    Detail::SocketHandle candidate = ::socket(ptr->ai_family, ptr->ai_socktype, ptr->ai_protocol);
+                    if (candidate == Detail::kInvalidSocket)
+                        continue;
+
+                    Detail::setSocketCloseOnExec(candidate);
+                    Detail::setSocketNonBlocking(candidate, true);
+                    currentState.store(ConnectingState);
+
+                    const int rc = ::connect(candidate, ptr->ai_addr, static_cast<socklen_t>(ptr->ai_addrlen));
+                    if (rc == 0)
                     {
                         sock.store(candidate);
                         connected = true;
                         break;
                     }
-                }
 
-                Detail::closeSocket(candidate);
-                if (isCanceled())
-                    canceledDuringConnect = true;
+#ifdef _WIN32
+                    const int err = WSAGetLastError();
+                    const bool inProgress = (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS);
+#else
+                    const int inProgress = (errno == EINPROGRESS || errno == EWOULDBLOCK);
+#endif
+                    if (inProgress &&
+                        waitSocketEventCancelable(candidate, true, timeoutMs, cancelTokenState, canceledDuringConnect))
+                    {
+                        int soError = 0;
+                        socklen_t optLen = sizeof(soError);
+                        if (::getsockopt(candidate, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &optLen) ==
+                                0 &&
+                            soError == 0)
+                        {
+                            sock.store(candidate);
+                            connected = true;
+                            break;
+                        }
+                    }
+
+                    Detail::closeSocket(candidate);
+                    if (isCanceled())
+                        canceledDuringConnect = true;
+                }
             }
 
             ::freeaddrinfo(res);

@@ -1214,7 +1214,9 @@ namespace Kite
                 tasks.append(std::move(task));
                 ++unfinishedTasks;
 
-                if (idleWorkers >= tasks.size())
+                const sizetype busyWorkers = static_cast<sizetype>(activeTasks.load());
+                const sizetype availableWorkers = (runningWorkers > busyWorkers) ? (runningWorkers - busyWorkers) : 0;
+                if (availableWorkers >= tasks.size())
                     shouldNotify = true;
                 else if (runningWorkers < maxThreadsLimit)
                     spawnWorkersLocked(1);
