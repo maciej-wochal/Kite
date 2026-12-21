@@ -529,7 +529,12 @@ namespace Kite
                 return DateTime();
             DateTime parsed = DateTime::fromIsoString(raw);
             if (!parsed.isValid())
-                return DateTime();
+            {
+                // On Windows MSVC, mktime() fails for pre-1970 LocalTime dates; retry explicitly as UTC.
+                parsed = DateTime::fromIsoString(raw + "Z");
+                if (!parsed.isValid())
+                    return DateTime();
+            }
 
             if (parsed.timeSpec() == TimeSpec::LocalTime)
                 parsed.setTimeSpec(TimeSpec::UTC);

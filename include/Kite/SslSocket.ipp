@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "File.h"
 #include "SslSocket.h"
 
+#include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
@@ -16,6 +19,112 @@
 
 namespace Kite
 {
+    namespace SslDetail
+    {
+        inline bool readPemFileBytes(StringView path, ByteArray& outBytes)
+        {
+            File file(path);
+            if (!file.open(File::ReadOnly))
+                return false;
+            outBytes = file.readBytes();
+            return !outBytes.isEmpty() && outBytes.size() <= static_cast<sizetype>(std::numeric_limits<int>::max());
+        }
+
+        inline bool loadCaCertificatesFromPemFile(SSL_CTX* targetCtx, StringView caFilePath)
+        {
+            ByteArray pem;
+            if (!readPemFileBytes(caFilePath, pem))
+                return false;
+            BIO* bio = ::BIO_new_mem_buf(pem.constData(), static_cast<int>(pem.size()));
+            if (!bio)
+                return false;
+            STACK_OF(X509_INFO)* infoStack = ::PEM_X509_INFO_read_bio(bio, nullptr, nullptr, nullptr);
+            ::BIO_free(bio);
+            if (!infoStack)
+            {
+                ::ERR_clear_error();
+                return false;
+            }
+            X509_STORE* store = ::SSL_CTX_get_cert_store(targetCtx);
+            int added = 0;
+            const int count = sk_X509_INFO_num(infoStack);
+            for (int i = 0; i < count; ++i)
+            {
+                X509_INFO* item = sk_X509_INFO_value(infoStack, i);
+                if (item && item->x509)
+                {
+                    if (::X509_STORE_add_cert(store, item->x509) == 1)
+                        ++added;
+                    else
+                        ::ERR_clear_error();
+                }
+            }
+            sk_X509_INFO_pop_free(infoStack, ::X509_INFO_free);
+            ::ERR_clear_error();
+            return added > 0;
+        }
+
+        inline bool loadCertificateChainFromPemFile(SSL_CTX* targetCtx, StringView certFilePath)
+        {
+            ByteArray pem;
+            if (!readPemFileBytes(certFilePath, pem))
+                return false;
+            BIO* bio = ::BIO_new_mem_buf(pem.constData(), static_cast<int>(pem.size()));
+            if (!bio)
+                return false;
+            X509* leaf = ::PEM_read_bio_X509_AUX(bio, nullptr, nullptr, nullptr);
+            if (!leaf)
+            {
+                ::BIO_free(bio);
+                ::ERR_clear_error();
+                return false;
+            }
+            if (::SSL_CTX_use_certificate(targetCtx, leaf) != 1)
+            {
+                ::X509_free(leaf);
+                ::BIO_free(bio);
+                ::ERR_clear_error();
+                return false;
+            }
+            ::X509_free(leaf);
+
+            while (X509* ca = ::PEM_read_bio_X509(bio, nullptr, nullptr, nullptr))
+            {
+                if (::SSL_CTX_add_extra_chain_cert(targetCtx, ca) != 1)
+                {
+                    ::X509_free(ca);
+                    ::BIO_free(bio);
+                    ::ERR_clear_error();
+                    return false;
+                }
+            }
+            ::ERR_clear_error();
+            ::BIO_free(bio);
+            return true;
+        }
+
+        inline bool loadPrivateKeyFromPemFile(SSL_CTX* targetCtx, StringView keyFilePath)
+        {
+            ByteArray pem;
+            if (!readPemFileBytes(keyFilePath, pem))
+                return false;
+            BIO* bio = ::BIO_new_mem_buf(pem.constData(), static_cast<int>(pem.size()));
+            if (!bio)
+                return false;
+            EVP_PKEY* pkey = ::PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
+            ::BIO_free(bio);
+            if (!pkey)
+            {
+                ::ERR_clear_error();
+                return false;
+            }
+            const int rc = ::SSL_CTX_use_PrivateKey(targetCtx, pkey);
+            ::EVP_PKEY_free(pkey);
+            ::ERR_clear_error();
+            return rc == 1;
+        }
+    } // namespace SslDetail
+
     KITE_INLINE bool SslSocket::verifyCertificateAndKey(StringView certPath, StringView keyPath, String* outError)
     {
         if (certPath.isEmpty() || keyPath.isEmpty())
@@ -34,13 +143,13 @@ namespace Kite
         const String certStr = certPath.toString();
         const String keyStr = keyPath.toString();
         bool ok = true;
-        if (::SSL_CTX_use_certificate_chain_file(testCtx, certStr.c_str()) <= 0)
+        if (!SslDetail::loadCertificateChainFromPemFile(testCtx, certStr))
         {
             ok = false;
             if (outError)
                 *outError = "Invalid or unreadable ssl_certificate PEM file: " + certStr;
         }
-        else if (::SSL_CTX_use_PrivateKey_file(testCtx, keyStr.c_str(), SSL_FILETYPE_PEM) <= 0)
+        else if (!SslDetail::loadPrivateKeyFromPemFile(testCtx, keyStr))
         {
             ok = false;
             if (outError)
@@ -138,7 +247,7 @@ namespace Kite
             ::SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
             if (!caPath.isEmpty())
             {
-                if (::SSL_CTX_load_verify_locations(ctx, caPath.c_str(), nullptr) != 1)
+                if (!SslDetail::loadCaCertificatesFromPemFile(ctx, caPath))
                 {
                     cleanupSsl();
                     setError(SslHandshakeError, "Failed to load CA certificates");
@@ -160,7 +269,7 @@ namespace Kite
 
         if (!certPath.isEmpty())
         {
-            if (::SSL_CTX_use_certificate_chain_file(ctx, certPath.c_str()) <= 0)
+            if (!SslDetail::loadCertificateChainFromPemFile(ctx, certPath))
             {
                 cleanupSsl();
                 setError(SslHandshakeError, "Failed to load client TLS certificate");
@@ -169,7 +278,7 @@ namespace Kite
         }
         if (!keyPath.isEmpty())
         {
-            if (::SSL_CTX_use_PrivateKey_file(ctx, keyPath.c_str(), SSL_FILETYPE_PEM) <= 0 ||
+            if (!SslDetail::loadPrivateKeyFromPemFile(ctx, keyPath) ||
                 (!certPath.isEmpty() && ::SSL_CTX_check_private_key(ctx) != 1))
             {
                 cleanupSsl();
@@ -252,8 +361,8 @@ namespace Kite
             return false;
         }
 
-        if (::SSL_CTX_use_certificate_chain_file(ctx, certPath.c_str()) <= 0 ||
-            ::SSL_CTX_use_PrivateKey_file(ctx, keyPath.c_str(), SSL_FILETYPE_PEM) <= 0 ||
+        if (!SslDetail::loadCertificateChainFromPemFile(ctx, certPath) ||
+            !SslDetail::loadPrivateKeyFromPemFile(ctx, keyPath) ||
             ::SSL_CTX_check_private_key(ctx) != 1)
         {
             cleanupSsl();
@@ -700,8 +809,8 @@ namespace Kite
         ::SSL_CTX_set_options(
             nextCtx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_COMPRESSION
         );
-        if (::SSL_CTX_use_certificate_chain_file(nextCtx, bestEntry->certPath.c_str()) <= 0 ||
-            ::SSL_CTX_use_PrivateKey_file(nextCtx, bestEntry->keyPath.c_str(), SSL_FILETYPE_PEM) <= 0 ||
+        if (!SslDetail::loadCertificateChainFromPemFile(nextCtx, bestEntry->certPath) ||
+            !SslDetail::loadPrivateKeyFromPemFile(nextCtx, bestEntry->keyPath) ||
             ::SSL_CTX_check_private_key(nextCtx) != 1)
         {
             ::SSL_CTX_free(nextCtx);
