@@ -135,6 +135,53 @@ namespace Kite
             return Dir(rootPath());
         }
 
+        static constexpr char separator() noexcept
+        {
+#ifdef _WIN32
+            return '\\';
+#else
+            return '/';
+#endif
+        }
+
+        static constexpr char listSeparator() noexcept
+        {
+#ifdef _WIN32
+            return ';';
+#else
+            return ':';
+#endif
+        }
+
+        static bool isRelativePath(StringView path)
+        {
+            if (path.isEmpty())
+                return true;
+            return std::filesystem::path(path.toStdStringView()).is_relative();
+        }
+
+        static bool isAbsolutePath(StringView path)
+        {
+            return !isRelativePath(path);
+        }
+
+        static bool match(StringView filter, StringView fileName) noexcept
+        {
+            if (filter.isEmpty())
+                return false;
+            return fileName.matchesWildcard(filter, CaseInsensitive);
+        }
+
+        static bool match(const StringList& filters, StringView fileName) noexcept
+        {
+            for (const auto& pat : filters)
+            {
+                if (!pat.isEmpty() && fileName.matchesWildcard(pat.view(), CaseInsensitive))
+                    return true;
+            }
+            return false;
+        }
+
         static String fromNativeSeparators(StringView path)
         {
             String result(path);

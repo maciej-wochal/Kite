@@ -333,6 +333,16 @@ int main()
 }
 ```
 
+> Building a full production edge server with virtual hosts, TLS SNI, upstream load balancing, rate limiting, Basic/JWT auth, and live config hot-reload alongside zero-overhead C++ routes? See **[`WebServer` (`docs/WEB_SERVER.md`)](docs/WEB_SERVER.md)**:
+> ```cpp
+> WebServer web;
+> web.enableAutoReload(true); // Watches server.conf, includes & TLS certs on disk
+> web.get("/api/health", [](const HttpRequest&) { return HttpResponse::json(R"({"status":"ok"})"); });
+> web.setFallbackHandler([](const HttpRequest& req) { return HttpResponse::ok("Dynamic: " + req.path()); });
+> if (web.loadFromFile("server.conf") && web.listen(HostAddress::Any, 8080))
+>     app.exec();
+> ```
+
 ### 5. Shared Memory & Process Semaphore (SharedMemory + SystemSemaphore)
 
 ```cpp
@@ -565,6 +575,21 @@ CONFIG += kite_opencv     # Optional <Kite/OpenCV.h> helpers
 
 ---
 
+## Documentation & Guides
+
+| Guide | Topics Covered |
+| :--- | :--- |
+| **[`docs/WEB_SERVER.md`](docs/WEB_SERVER.md)** | `WebServer` production HTTP/HTTPS edge server & reverse proxy: hybrid in-memory C++ routes + `server.conf`, programmatic `loadConfig(WebServerConfig)`, TLS SNI, `upstream` pools, `map`, rate limiting, Basic/JWT auth, live reload, and complete directive reference. |
+| **[`docs/HTTP_PROXY_AND_SECURITY.md`](docs/HTTP_PROXY_AND_SECURITY.md)** | Programmatic `HttpProxy` (`UpstreamGroup` load balancing, keep-alive pools, WebSocket tunneling), CIDR `AccessControlList`, `LeakyBucketRateLimiter`, `HtpasswdVerifier`, `JwtSigner`/`JwtVerifier` (`HS256`/`RS256`/`ES256`), and `OAuth2Client` PKCE + SMTP `XOAUTH2`. |
+| **[`docs/CONCURRENCY_AND_SERVICES.md`](docs/CONCURRENCY_AND_SERVICES.md)** | Elastic `ThreadPool`, `Async`/`Future<T>`/`.then()`/`whenAll()`, bounded `Channel<T>`, declarative `ThreadGroup`, cooperative `CancelToken`, cross-platform `Service` (Windows SCM / `systemd` / `launchd`), and `Scheduler` + `CronExpression`. |
+| **[`docs/IPC_AND_REALTIME.md`](docs/IPC_AND_REALTIME.md)** | Multi-channel `SharedMemory` (`SkipUnmodified`, `MaxAge`, `readAny`), `SystemSemaphore`, `LocalSocket`/`LocalServer` (Unix domain sockets / Named Pipes), RFC 6455 `WebSocket`/`WebSocketServer`, and `MqttClient`. |
+| **[`docs/SERIALIZATION_AND_SCHEMAS.md`](docs/SERIALIZATION_AND_SCHEMAS.md)** | `JsonDocument`, `XmlDocument` & SOAP/WS-Security, `CsvDocument`, multi-format `Settings`, zero-copy `Archive` (`Pack`/`Unpack`/`entryViews`), and CMake build-time C++20 schema generators (`kite_*_gen`). |
+| **[`docs/SQL_MULTI_DB.md`](docs/SQL_MULTI_DB.md)** | Single & multi-database connection pooling (`SqlDatabase`, `SqlPool`), RAII `SqlTransaction`, typed C++20 query DSL (`SqlTableBase`), schema migrations, and `kite_sql_gen`. |
+| **[`docs/DATA_TYPES.md`](docs/DATA_TYPES.md)** | Native Kite types (`String`, `StringView`, `ByteArray`, `List`, `Map`, `Span`, `sizetype`, `int64`), C++20 interop, and API conventions. |
+| **[`docs/QT_MIGRATION.md`](docs/QT_MIGRATION.md)** | Side-by-side Qt 6 $\rightarrow$ Kite class & method migration cheat sheet. |
+
+---
+
 ## Module Overview
 
 ### 1. Umbrella Headers
@@ -610,13 +635,13 @@ CONFIG += kite_opencv     # Optional <Kite/OpenCV.h> helpers
 | `Kite/HttpClient.h` | `Kite.h` | `HttpClient`, `HttpSession`, `Get`, `Post`, `Put`, `Patch`, `Delete` | Declarative HTTP/HTTPS client with connection pooling, multipart uploads, cookies, retries, and progress callbacks. |
 | `Kite/HttpServer.h` | `Kite.h` | `HttpServer`, `HttpRequest`, `HttpResponse` | Multi-threaded HTTP/HTTPS server with path parameters, body size limits, and per-route timeouts. |
 | `Kite/HttpProxy.h` / `HttpSecurity.h` | `Kite.h` | `HttpProxy`, `UpstreamGroup`, `AccessControlList`, `LeakyBucketRateLimiter`, `HtpasswdVerifier`, `JwtVerifier` | Reverse proxy with upstream health checks, CIDR ACLs, leaky-bucket rate limiting, Basic/JWT auth, and `X-Forwarded-*` headers. |
-| `Kite/WebServer.h` | `Kite.h` | `WebServer`, `WebServerConfig`, `WebServerVirtualHost` | Config-driven HTTP/HTTPS web server & reverse proxy supporting virtual hosts, `upstream` pools, `map`, TLS SNI, Basic/JWT auth, access logs, and live hot-reload. |
+| `Kite/WebServer.h` | `Kite.h` | `WebServer`, `WebServerConfig`, `WebServerVirtualHost` | Production HTTP/HTTPS web server & reverse proxy combining in-memory C++ routes with declarative config (`loadFromFile` / `loadConfig`), TLS SNI, `upstream` pools, auth, and live hot-reload ([guide](docs/WEB_SERVER.md)). |
 | `Kite/WebSocket.h` | `Kite.h` | `WebSocket`, `WebSocketServer`, `MqttClient` | RFC 6455 WebSocket client/server and MQTT 3.1.1 client with auto-reconnect and topic wildcards. |
 | `Kite/SmtpClient.h` | `Kite.h` | `SmtpClient`, `SendMail`, `MailMessage` | SMTP client with STARTTLS / SMTPS, PLAIN/LOGIN authentication, HTML bodies, and attachments. |
-| `Kite/Crypto.h` | `Kite.h` | `Hash`, `Cipher`, `PublicKey`, `PrivateKey` | OpenSSL cryptography (`SHA-256/512`, `HMAC`, `AES-256-GCM`, `ChaCha20-Poly1305`, `PBKDF2`, `RSA-OAEP/PSS`). |
+| `Kite/Crypto.h` | `Kite.h` | `Hash`, `Cipher`, `PublicKey`, `PrivateKey` | OpenSSL cryptography (`SHA-256/512`, `HMAC`, `AES-256-GCM`, `ChaCha20-Poly1305`, `PBKDF2`, `RSA-OAEP/PSS`, Ed25519, X25519) ([guide](docs/CRYPTO_AND_TLS.md)). |
 | `Kite/SerialPort.h` | `Kite.h` | `SerialPort`, `SerialPortInfo`, `OpenSerial` | Cross-platform RS-232 / USB-UART serial communication (`termios` / Win32 `DCB`). |
-| `Kite/Sql.h` | `Kite.h` | `SqlDatabase`, `SqlQuery`, `SqlTransaction`, `SqlTableBase` | Multi-database connection pool (SQLite, MySQL, PostgreSQL), schema migrations, typed C++20 DSL, and `kite_sql_gen`. |
-| `Kite/OpenCV.h` | *Optional standalone* | `writeMat`, `readMat`, `readAnyMat`, `toSpan`, `toSpan2D`, `toByteArrayView`, `toByteArray`, `matFromBuffer`, `matFromSpan2D` | Opt-in zero-copy `cv::Mat` $\leftrightarrow$ `Span`/`Span2D`/`ByteArray` views and multi-channel `SharedMemory` frame IPC (never pulled in by `Kite.h` or `Core.h`). |
+| `Kite/Sql.h` | `Kite.h` | `SqlDatabase`, `SqlQuery`, `SqlTransaction`, `SqlTableBase` | Multi-database connection pool (SQLite, MySQL, PostgreSQL), schema migrations, typed C++20 DSL, and `kite_sql_gen` ([guide](docs/SQL_MULTI_DB.md)). |
+| `Kite/OpenCV.h` | *Optional standalone* | `writeMat`, `readMat`, `readAnyMat`, `toSpan`, `toSpan2D`, `toByteArrayView`, `toByteArray`, `matFromBuffer`, `matFromSpan2D` | Opt-in zero-copy `cv::Mat` $\leftrightarrow$ `Span`/`Span2D`/`ByteArray` views and multi-channel `SharedMemory` frame IPC (never pulled in by `Kite.h` or `Core.h`) ([guide](docs/OPENCV_AND_VISION.md)). |
 
 ---
 

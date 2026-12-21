@@ -1938,6 +1938,7 @@ namespace Kite
     class WebServer
     {
     public:
+        using Handler = HttpServer::Handler;
         using ReloadCallback = std::function<void(bool success, const String& error)>;
 
         WebServer() = default;
@@ -2163,6 +2164,21 @@ namespace Kite
         bool loadAllFromString(StringView configText, StringView baseDir = ".")
         {
             return loadFromString(configText, baseDir, kAllServerBlocks);
+        }
+
+        bool loadConfig(WebServerConfig config, sizetype serverBlockIndex = kAllServerBlocks)
+        {
+            MutexLocker lock(reloadMutex);
+            if (!config.validateSemantics(&lastError))
+                return false;
+            const bool ok = applyConfig(std::move(config), serverBlockIndex);
+            if (ok)
+            {
+                activeServerBlockIndex = serverBlockIndex;
+                if (autoReloadEnabled.load())
+                    refreshWatchedPaths();
+            }
+            return ok;
         }
 
         bool reload()
@@ -2404,7 +2420,133 @@ namespace Kite
         {
             return lastError;
         }
+
+        void get(StringView pattern, Handler handler)
+        {
+            route({"GET"}, {String(pattern)}, std::move(handler));
+        }
+
+        void post(StringView pattern, Handler handler)
+        {
+            route({"POST"}, {String(pattern)}, std::move(handler));
+        }
+
+        void put(StringView pattern, Handler handler)
+        {
+            route({"PUT"}, {String(pattern)}, std::move(handler));
+        }
+
+        void patch(StringView pattern, Handler handler)
+        {
+            route({"PATCH"}, {String(pattern)}, std::move(handler));
+        }
+
+        void del(StringView pattern, Handler handler)
+        {
+            route({"DELETE"}, {String(pattern)}, std::move(handler));
+        }
+
+        void any(StringView pattern, Handler handler)
+        {
+            route({}, {String(pattern)}, std::move(handler));
+        }
+
+        void getForHost(StringView serverName, StringView pattern, Handler handler)
+        {
+            routeForHost(serverName, {"GET"}, {String(pattern)}, std::move(handler));
+        }
+
+        void postForHost(StringView serverName, StringView pattern, Handler handler)
+        {
+            routeForHost(serverName, {"POST"}, {String(pattern)}, std::move(handler));
+        }
+
+        void putForHost(StringView serverName, StringView pattern, Handler handler)
+        {
+            routeForHost(serverName, {"PUT"}, {String(pattern)}, std::move(handler));
+        }
+
+        void patchForHost(StringView serverName, StringView pattern, Handler handler)
+        {
+            routeForHost(serverName, {"PATCH"}, {String(pattern)}, std::move(handler));
+        }
+
+        void delForHost(StringView serverName, StringView pattern, Handler handler)
+        {
+            routeForHost(serverName, {"DELETE"}, {String(pattern)}, std::move(handler));
+        }
+
+        void anyForHost(StringView serverName, StringView pattern, Handler handler)
+        {
+            routeForHost(serverName, {}, {String(pattern)}, std::move(handler));
+        }
+
+        void route(const StringList& methods, const StringList& patterns, Handler handler)
+        {
+            routeForHost({}, methods, patterns, std::move(handler));
+        }
+
+        void routeForHost(StringView serverName, const StringList& methods, const StringList& patterns, Handler handler)
+        {
+            if (!handler || patterns.isEmpty())
+                return;
+            MutexLocker lock(reloadMutex);
+            customRoutes.push_back(CustomRouteEntry{serverName.toString(), methods, patterns, std::move(handler)});
+            if (!activeConfig.servers.isEmpty())
+            {
+                WebServerConfig cfgCopy = activeConfig;
+                applyConfig(std::move(cfgCopy), activeServerBlockIndex);
+            }
+            else
+            {
+                const auto& entry = customRoutes.back();
+                server.route(entry.methods, entry.patterns, entry.handler);
+            }
+        }
+
+        void setFallbackHandler(Handler handler)
+        {
+            MutexLocker lock(reloadMutex);
+            customFallbackHandler = std::move(handler);
+            if (!activeConfig.servers.isEmpty())
+            {
+                WebServerConfig cfgCopy = activeConfig;
+                applyConfig(std::move(cfgCopy), activeServerBlockIndex);
+            }
+            else
+            {
+                server.setNotFoundHandler(customFallbackHandler);
+            }
+        }
+
+        void setNotFoundHandler(Handler handler)
+        {
+            setFallbackHandler(std::move(handler));
+        }
+
+        void clearRoutes()
+        {
+            MutexLocker lock(reloadMutex);
+            customRoutes.clear();
+            if (!activeConfig.servers.isEmpty())
+            {
+                WebServerConfig cfgCopy = activeConfig;
+                applyConfig(std::move(cfgCopy), activeServerBlockIndex);
+            }
+            else
+            {
+                server.clearRoutes();
+            }
+        }
     private:
+        struct CustomRouteEntry
+        {
+            String serverName;
+            StringList methods;
+            StringList patterns;
+            Handler handler;
+        };
+
         static bool isIpAllowedByList(const List<Pair<AccessControlList::Action, String>>& rules, StringView ip)
         {
             if (rules.isEmpty())
@@ -2967,8 +3109,88 @@ namespace Kite
                 }
             }
 
+            // 1. Explicit config `return` rules first (allows emergency maintenance / blocks from .conf)
             for (const auto& loc : sortedLocations)
             {
+                if (!loc.hasReturn)
+                    continue;
+                String pattern = loc.path;
+                if (!loc.exactMatch && pattern != "/" && !pattern.endsWith("/*"))
+                    pattern += pattern.endsWith("/") ? "*" : "/*";
+                else if (!loc.exactMatch && pattern == "/")
+                    pattern = "/*";
+
+                const List<WebServerAddHeader> effectiveAddHeaders =
+                    loc.addHeaders.isEmpty() ? srvCfg.addHeaders : loc.addHeaders;
+                const auto routeAuth =
+                    WebServerRouteAuthRuntime::create(WebServerConfig::mergeAuthConfig(srvCfg.auth, loc.auth));
+                const auto routeLogger = createAccessLogger(cfg, srvCfg, loc);
+
+                targetServer.any({pattern}, [loc, effectiveAddHeaders, routeAuth, routeLogger, mapsSnapshot, globalAclSnapshot, serverAclSnapshot](const HttpRequest& req) -> HttpResponse {
+                    ElapsedTimer timer;
+                    timer.start();
+                    String remoteUser;
+                    auto logAndReturn = [&](HttpResponse&& resp) -> HttpResponse {
+                        if (routeLogger)
+                        {
+                            const double sec = static_cast<double>(timer.elapsed()) / 1000.0;
+                            routeLogger->log(req, false, resp.statusCode(), resp.body().size(), sec, remoteUser.view());
+                        }
+                        return std::move(resp);
+                    };
+
+                    const String ip = req.peerAddress().toString();
+                    if (!isIpAllowedByList(globalAclSnapshot, ip.view()) ||
+                        !isIpAllowedByList(serverAclSnapshot, ip.view()) ||
+                        !isIpAllowedByList(loc.aclRules, ip.view()))
+                        return logAndReturn(HttpResponse(403, "Forbidden"));
+
+                    if (routeAuth)
+                    {
+                        HttpResponse challenge(401, "Unauthorized");
+                        if (!routeAuth->authorize(req, &challenge, &remoteUser))
+                            return logAndReturn(std::move(challenge));
+                    }
+
+                    const String target =
+                        WebServerDetail::expandVariables(loc.returnTarget.view(), req, false, mapsSnapshot);
+                    HttpResponse resp(loc.returnCode, "");
+                    if (loc.returnCode >= 300 && loc.returnCode < 400 && !target.isEmpty())
+                        resp.setHeader("Location", target);
+                    else
+                        resp.setBody(target.view());
+                    const KeyValueList evaluated =
+                        evaluateAddHeaders(effectiveAddHeaders, req, false, loc.returnCode, mapsSnapshot);
+                    for (const auto& hdr : evaluated)
+                        resp.setHeader(hdr.first, hdr.second);
+                    return logAndReturn(std::move(resp));
+                });
+            }
+
+            // 2. Direct in-memory C++ routes registered on WebServer (persist across reload())
+            for (const auto& entry : customRoutes)
+            {
+                bool matchesVhost = entry.serverName.isEmpty() || srvCfg.serverNames.isEmpty();
+                if (!matchesVhost)
+                {
+                    for (const auto& sn : srvCfg.serverNames)
+                    {
+                        if (sn == "_" || WebServerDetail::matchServerNamePattern(sn.view(), entry.serverName.view()))
+                        {
+                            matchesVhost = true;
+                            break;
+                        }
+                    }
+                }
+                if (matchesVhost)
+                    targetServer.route(entry.methods, entry.patterns, entry.handler);
+            }
+
+            // 3. Remaining declarative location blocks (proxy_pass, static files, CORS preflight)
+            for (const auto& loc : sortedLocations)
+            {
+                if (loc.hasReturn)
+                    continue;
                 String pattern = loc.path;
                 if (!loc.exactMatch && pattern != "/" && !pattern.endsWith("/*"))
                     pattern += pattern.endsWith("/") ? "*" : "/*";
@@ -3149,6 +3371,8 @@ namespace Kite
             targetProxy.attachTo(targetServer);
             if (hasCatchAllLocation)
                 registerStaticLocation(targetServer, cfg, srvCfg, catchAllLocation, "/*", mapsSnapshot, globalAclSnapshot, serverAclSnapshot);
+            if (customFallbackHandler)
+                targetServer.setNotFoundHandler(customFallbackHandler);
         }
 
         bool applyConfig(WebServerConfig&& cfg, sizetype serverBlockIndex)
@@ -3380,6 +3604,8 @@ namespace Kite
 
         WebServerConfig activeConfig;
         sizetype activeServerBlockIndex = 0;
+        List<CustomRouteEntry> customRoutes;
+        Handler customFallbackHandler;
         HttpServer server;
         HttpProxy proxy;
         List<std::shared_ptr<VhostRuntime>> vhostRuntimes;

@@ -781,5 +781,22 @@ static int testDirIterator()
 
     CHECK(Dir::removeRecursively(base));
     CHECK(!Dir::dirExists(base));
+
+    // Static Qt-parity helpers: separator, listSeparator, isRelativePath, isAbsolutePath, match
+#ifdef _WIN32
+    CHECK(Dir::separator() == '\\');
+    CHECK(Dir::listSeparator() == ';');
+    CHECK(Dir::isAbsolutePath("C:/Windows/System32"));
+#else
+    CHECK(Dir::separator() == '/');
+    CHECK(Dir::listSeparator() == ':');
+    CHECK(Dir::isAbsolutePath("/usr/local/bin"));
+#endif
+    CHECK(Dir::isRelativePath("relative/sub/file.txt"));
+    CHECK(!Dir::isAbsolutePath("relative/sub/file.txt"));
+    CHECK(Dir::match("*.cpp", "MainWindow.CPP"));
+    CHECK(!Dir::match("*.cpp", "MainWindow.h"));
+    CHECK(Dir::match(StringList{"*.h", "*.cpp"}, "WebServer.H"));
+
     return 0;
 }

@@ -367,6 +367,123 @@ int main()
         const String& edgeBase
     );
     const int rc = runWebServerAuthAndVhostTests(tmpRoot, mainConfPath, backend, edge, edgeBase);
+    if (rc != 0)
+        return rc;
+
+    // 7. Native in-memory C++ routes (`get`, `post`, `setFallbackHandler`) persisting across `reload()`
+    {
+        edge.get("/native/health", [](const HttpRequest&) {
+            return HttpResponse::ok("NATIVE_OK");
+        });
+        edge.post("/native/echo", [](const HttpRequest& req) {
+            return HttpResponse::ok("ECHO:" + req.bodyText());
+        });
+        edge.setFallbackHandler([](const HttpRequest& req) {
+            return HttpResponse::ok("FALLBACK:" + req.path());
+        });
+
+        writeText(
+            mainConfPath,
+            "http {\n"
+            "    server {\n"
+            "        listen " + String::number(edge.serverPort()) + ";\n"
+            "        server_name _;\n"
+            "        location = /blocked {\n"
+            "            return 403 \"CONF_BLOCKED\";\n"
+            "        }\n"
+            "        location /api/ {\n"
+            "            proxy_pass http://127.0.0.1:" + String::number(backend.serverPort()) + "/;\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        );
+        CHECK(edge.reload());
+
+        const auto nativeGet = Kite::Get(edgeBase + "/native/health");
+        CHECK(nativeGet.statusCode == 200);
+        CHECK(nativeGet.text == "NATIVE_OK");
+
+        const auto nativePost = Kite::Post(edgeBase + "/native/echo", "hello");
+        CHECK(nativePost.statusCode == 200);
+        CHECK(nativePost.text == "ECHO:hello");
+
+        const auto blockedRes = Kite::Get(edgeBase + "/blocked");
+        CHECK(blockedRes.statusCode == 403);
+        CHECK(blockedRes.text == "CONF_BLOCKED");
+
+        const auto proxiedRes = Kite::Get(edgeBase + "/api/info");
+        CHECK(proxiedRes.statusCode == 200);
+
+        const auto fallbackRes = Kite::Get(edgeBase + "/unconfigured/dynamic/route");
+        CHECK(fallbackRes.statusCode == 200);
+        CHECK(fallbackRes.text == "FALLBACK:/unconfigured/dynamic/route");
+
+        // Trigger another reload() and confirm native routes & fallback survive
+        CHECK(edge.reload());
+        CHECK(Kite::Get(edgeBase + "/native/health").text == "NATIVE_OK");
+        CHECK(Kite::Get(edgeBase + "/still/fallback").text == "FALLBACK:/still/fallback");
+
+        edge.clearRoutes();
+        edge.setFallbackHandler(nullptr);
+    }
+
+    // 8. Programmatic C++ configuration via `WebServer::loadConfig(WebServerConfig)`
+    {
+        WebServer progServer;
+        progServer.get("/prog/ping", [](const HttpRequest&) {
+            return HttpResponse::ok("PROG_PONG");
+        });
+
+        // 8a. Invalid configuration must be rejected by validateSemantics()
+        WebServerConfig badProgCfg;
+        WebServerVirtualHost badVhost;
+        badVhost.listens.append({"127.0.0.1", 8080, false, false, true});
+        WebServerLocationConfig badLoc;
+        badLoc.path = "/api/";
+        badLoc.proxyPass = "http://non_existent_upstream/";
+        badVhost.locations.append(std::move(badLoc));
+        badProgCfg.servers.append(std::move(badVhost));
+
+        CHECK(!progServer.loadConfig(std::move(badProgCfg)));
+        CHECK(progServer.errorString().contains("non_existent_upstream"));
+
+        // 8b. Valid programmatic configuration with upstream + location + native route
+        WebServerConfig goodProgCfg;
+
+        UpstreamGroup pool;
+        pool.name = "prog_backend";
+        pool.servers.append({"http://127.0.0.1:" + String::number(backend.serverPort()), 1});
+        goodProgCfg.upstreams.append(std::move(pool));
+
+        WebServerVirtualHost vhost;
+        vhost.listens.append({"127.0.0.1", 8080, false, false, true});
+        vhost.serverNames = {"_"};
+
+        WebServerLocationConfig returnLoc;
+        returnLoc.path = "/status";
+        returnLoc.exactMatch = true;
+        returnLoc.hasReturn = true;
+        returnLoc.returnCode = 200;
+        returnLoc.returnTarget = "PROG_STATUS_OK";
+        vhost.locations.append(std::move(returnLoc));
+
+        WebServerLocationConfig proxyLoc;
+        proxyLoc.path = "/api/";
+        proxyLoc.proxyPass = "http://prog_backend/";
+        vhost.locations.append(std::move(proxyLoc));
+
+        goodProgCfg.servers.append(std::move(vhost));
+
+        CHECK(progServer.loadConfig(std::move(goodProgCfg)));
+        CHECK(progServer.listen(HostAddress::LocalHost, 0));
+
+        const String progBase = "http://127.0.0.1:" + String::number(progServer.serverPort());
+        CHECK(Kite::Get(progBase + "/prog/ping").text == "PROG_PONG");
+        CHECK(Kite::Get(progBase + "/status").text == "PROG_STATUS_OK");
+        CHECK(Kite::Get(progBase + "/api/info").statusCode == 200);
+
+        progServer.stop();
+    }
 
     edge.stop();
     backend.stop();
