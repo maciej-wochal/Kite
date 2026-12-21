@@ -229,9 +229,6 @@ namespace Kite
                         Detail::closeSocket(upstreamFd);
                         return;
                     }
-                    if (loopThread && loopThread->isFinished())
-                        threadToJoin = std::move(loopThread);
-
                     TunnelSession session;
                     session.clientFd = clientFd;
                     session.upstreamFd = upstreamFd;
@@ -240,8 +237,11 @@ namespace Kite
                     session.bidirectional = bidirectional;
                     sessions.append(std::move(session));
 
-                    if (!loopThread)
+                    if (!loopRunning)
                     {
+                        if (loopThread)
+                            threadToJoin = std::move(loopThread);
+                        loopRunning = true;
                         loopThread = Thread::create([this](Thread&) { runLoop(); });
                         loopThread->start();
                     }
@@ -388,11 +388,23 @@ namespace Kite
             mutable Mutex mutex;
             List<TunnelSession> sessions;
             Thread::Ptr loopThread;
+            bool loopRunning = false;
             AtomicBool stopping{false};
         };
 
         inline void TunnelMultiplexer::runLoop()
         {
+            struct LoopExitGuard
+            {
+                Mutex& mtx;
+                bool& runningFlag;
+                ~LoopExitGuard()
+                {
+                    MutexLocker lock(mtx);
+                    runningFlag = false;
+                }
+            } exitGuard{mutex, loopRunning};
+
             Array<char, 8192> ioBuf{};
 #ifdef _WIN32
             List<WSAPOLLFD> pfds;
