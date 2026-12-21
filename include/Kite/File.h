@@ -1045,6 +1045,11 @@ namespace Kite
             return LineRange(path.view());
         }
 
+        static LineRange lines(const char* path)
+        {
+            return LineRange(StringView(path));
+        }
+
         class LineViewRange
         {
         public:
@@ -1493,6 +1498,11 @@ namespace Kite
         static LineViewRange lineViews(const String& path)
         {
             return LineViewRange(path.view());
+        }
+
+        static LineViewRange lineViews(const char* path)
+        {
+            return LineViewRange(StringView(path));
         }
 
         LineViewRange lineViews() noexcept

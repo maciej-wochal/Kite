@@ -170,6 +170,7 @@ using Kite::MinLogLevel;
 using Kite::Minutes;
 using Kite::Mutex;
 using Kite::MutexLocker;
+using Kite::Overwrite;
 using Kite::parseByteSize;
 using Kite::parseDurationMs;
 using Kite::print;

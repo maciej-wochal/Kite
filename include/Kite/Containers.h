@@ -46,6 +46,16 @@ namespace Kite
         }
 
         template <std::size_t I>
+        constexpr T& get() noexcept
+        {
+            static_assert(I < 2);
+            if constexpr (I == 0)
+                return first;
+            else
+                return second;
+        }
+
+        template <std::size_t I>
         constexpr const T& get() const noexcept
         {
             static_assert(I < 2);

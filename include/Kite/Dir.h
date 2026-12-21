@@ -1597,6 +1597,20 @@ namespace Kite
         FileInfo first() const { auto it = begin(); return (it != end()) ? *it : FileInfo{}; }
         bool any() const { return begin() != end(); }
         sizetype count() const { sizetype c = 0; for ([[maybe_unused]] const FileInfo& f : *this) ++c; return c; }
+        uint64 totalSize() const
+        {
+            uint64 total = 0;
+            for (const FileInfo& f : *this)
+            {
+                if (f.isFile())
+                {
+                    const int64 sz = f.size();
+                    if (sz > 0)
+                        total += static_cast<uint64>(sz);
+                }
+            }
+            return total;
+        }
         List<FileInfo> toList() const { List<FileInfo> out; for (const FileInfo& f : *this) out.append(f); return out; }
 
     private:
