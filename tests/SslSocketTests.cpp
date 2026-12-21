@@ -48,14 +48,29 @@ static bool generateSelfSignedCert(const String& certFile, const String& keyFile
     ::X509_set_issuer_name(x509, name);
     ::X509_sign(x509, pkey, ::EVP_sha256());
 
-    FILE* kf = ::fopen(keyFile.c_str(), "wb");
-    FILE* cf = ::fopen(certFile.c_str(), "wb");
-    const bool ok = kf && cf && ::PEM_write_PrivateKey(kf, pkey, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
-                    ::PEM_write_X509(cf, x509) == 1;
-    if (kf)
-        ::fclose(kf);
-    if (cf)
-        ::fclose(cf);
+    BIO* keyBio = ::BIO_new(::BIO_s_mem());
+    BIO* certBio = ::BIO_new(::BIO_s_mem());
+    bool ok = keyBio && certBio &&
+              ::PEM_write_bio_PrivateKey(keyBio, pkey, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
+              ::PEM_write_bio_X509(certBio, x509) == 1;
+    if (ok)
+    {
+        char* keyPtr = nullptr;
+        const long keyLen = ::BIO_get_mem_data(keyBio, &keyPtr);
+        char* certPtr = nullptr;
+        const long certLen = ::BIO_get_mem_data(certBio, &certPtr);
+        Kite::File kf(keyFile);
+        Kite::File cf(certFile);
+        ok = keyPtr && keyLen > 0 && certPtr && certLen > 0 &&
+             kf.open(Kite::File::WriteOnly) &&
+             kf.writeBytes(Kite::ByteArrayView(keyPtr, static_cast<Kite::sizetype>(keyLen))) &&
+             cf.open(Kite::File::WriteOnly) &&
+             cf.writeBytes(Kite::ByteArrayView(certPtr, static_cast<Kite::sizetype>(certLen)));
+    }
+    if (keyBio)
+        ::BIO_free(keyBio);
+    if (certBio)
+        ::BIO_free(certBio);
 
     ::X509_free(x509);
     ::EVP_PKEY_free(pkey);

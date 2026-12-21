@@ -527,14 +527,27 @@ namespace Kite
             const String raw = v.toString().trimmed();
             if (raw.isEmpty())
                 return DateTime();
-            DateTime parsed = DateTime::fromIsoString(raw);
-            if (!parsed.isValid())
+
+            bool hasExplicitTz = false;
+            if (raw.size() > 10)
             {
-                // On Windows MSVC, mktime() fails for pre-1970 LocalTime dates; retry explicitly as UTC.
-                parsed = DateTime::fromIsoString(raw + "Z");
-                if (!parsed.isValid())
-                    return DateTime();
+                const char lastCh = raw[raw.size() - 1];
+                if (lastCh == 'Z' || lastCh == 'z')
+                {
+                    hasExplicitTz = true;
+                }
+                else
+                {
+                    const StringView tail = raw.view().sliced(10);
+                    hasExplicitTz = (tail.indexOf('+') != StringView::npos || tail.indexOf('-') != StringView::npos);
+                }
             }
+
+            // SQL timestamps without an explicit offset are stored in UTC; parse directly as UTC
+            // so Windows MSVC mktime() is not invoked for pre-1970 dates.
+            DateTime parsed = hasExplicitTz ? DateTime::fromIsoString(raw) : DateTime::fromIsoString(raw + "Z");
+            if (!parsed.isValid())
+                return DateTime();
 
             if (parsed.timeSpec() == TimeSpec::LocalTime)
                 parsed.setTimeSpec(TimeSpec::UTC);

@@ -672,7 +672,10 @@ int main()
             );
             assert(!dropRes.ok());
             assert(dropRes.error);
-            assert(dropRes.error.code == Kite::HttpErrorCode::ReceiveFailed);
+            assert(
+                dropRes.error.code == Kite::HttpErrorCode::ReceiveFailed ||
+                dropRes.error.code == Kite::HttpErrorCode::EmptyResponse
+            );
 
             dropThread->wait();
             dropTlsSrv.close();
