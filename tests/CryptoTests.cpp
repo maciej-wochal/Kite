@@ -331,19 +331,19 @@ int main()
         const ByteArray key1 = Kite::Cipher::generateKey();
         const ByteArray key2 = Kite::Cipher::generateKey();
         const ByteArray plain("Poufna wiadomosc symetryczna 12345");
-        const ByteArray aad("kontekst-autoryzacji");
+        const ByteArray authContext("kontekst-autoryzacji");
 
         for (const auto alg : {Kite::Cipher::Aes256Gcm, Kite::Cipher::ChaCha20Poly1305})
         {
-            const ByteArray blob = Kite::Cipher::encrypt(plain, key1, alg, aad);
+            const ByteArray blob = Kite::Cipher::encrypt(plain, key1, alg, authContext);
             CHECK(blob.size() == Kite::Cipher::kNonceSize + plain.size() + Kite::Cipher::kTagSize);
 
             bool ok = false;
-            CHECK(Kite::Cipher::decrypt(blob, key1, alg, aad, &ok) == plain && ok);
+            CHECK(Kite::Cipher::decrypt(blob, key1, alg, authContext, &ok) == plain && ok);
 
             // Wrong key
             ok = true;
-            CHECK(Kite::Cipher::decrypt(blob, key2, alg, aad, &ok).isEmpty() && !ok);
+            CHECK(Kite::Cipher::decrypt(blob, key2, alg, authContext, &ok).isEmpty() && !ok);
 
             // Wrong AAD (missing AAD or altered AAD)
             ok = true;

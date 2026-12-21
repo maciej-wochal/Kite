@@ -46,7 +46,7 @@ namespace Kite
                 return false;
             }
 
-            const mode_t fileType = archive_entry_filetype(entry);
+            const auto fileType = archive_entry_filetype(entry);
             if (fileType == AE_IFLNK || archive_entry_hardlink(entry) != nullptr ||
                 (fileType != AE_IFDIR && fileType != AE_IFREG && fileType != 0))
             {
