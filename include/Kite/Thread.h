@@ -1038,14 +1038,14 @@ namespace Kite
 
         static Mutex& registryMutex() noexcept
         {
-            static Mutex mtx;
-            return mtx;
+            static Mutex* mtx = new Mutex;
+            return *mtx;
         }
 
         static List<Thread*>& activeThreads()
         {
-            static List<Thread*> list;
-            return list;
+            static List<Thread*>* list = new List<Thread*>;
+            return *list;
         }
 
         static void registerActiveThread(Thread* t)

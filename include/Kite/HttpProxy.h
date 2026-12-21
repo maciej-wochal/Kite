@@ -913,7 +913,7 @@ namespace Kite
         )
         {
             const String host = candUrl.host();
-            const uint16 port = candUrl.port(useTls ? 443 : 80);
+            const uint16 port = static_cast<uint16>(candUrl.port(useTls ? 443 : 80));
             String outReq;
             outReq.reserve(1024);
             outReq += req.method() + " " + String(upstreamTarget) + " HTTP/1.1\r\n";
@@ -1039,7 +1039,7 @@ namespace Kite
             const String scheme = cand.url.scheme().toLower();
             outUseTls = (scheme == "https" || scheme == "wss");
             const String host = cand.url.host();
-            const uint16 port = cand.url.port(outUseTls ? 443 : 80);
+            const uint16 port = static_cast<uint16>(cand.url.port(outUseTls ? 443 : 80));
             if (host.isEmpty())
                 return nullptr;
 

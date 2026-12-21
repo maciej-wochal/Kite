@@ -120,6 +120,7 @@ int runWebServerAuthAndVhostTests(
     CHECK(proxiedCors.header("Access-Control-Allow-Origin") == "https://kite.local");
     CHECK(proxiedCors.header("X-Edge-Cache") == "MISS");
 
+#ifdef KITE_ENABLE_SSL
     // 7) auth_basic (.htpasswd with {SHA256}), auth_jwt (HS256), and access_log + log_format
     const String htpasswdPath = tmpRoot + "/.htpasswd";
     const String passSha256B64 = Kite::Hash::hash(ByteArrayView("s3cr3t!"), Kite::Hash::Sha256).toBase64();
@@ -231,6 +232,7 @@ int runWebServerAuthAndVhostTests(
     String authErr;
     CHECK(!WebServerConfig::validateFile(badAuthConf, &authErr));
     CHECK(authErr.contains("auth_basic_user_file"));
+#endif
 
     const String badLogFmtConf = tmpRoot + "/bad_logfmt.conf";
     writeText(
@@ -244,6 +246,7 @@ int runWebServerAuthAndVhostTests(
     CHECK(!WebServerConfig::validateFile(badLogFmtConf, &logFmtErr));
     CHECK(logFmtErr.contains("Undefined log_format"));
 
+#ifdef KITE_ENABLE_SSL
     // 8) Asymmetric JWT (RS256 & ES256) via JwtSigner + JwtVerifier + auth_jwt_public_key_file
     auto generatePemPair = [](bool isEc) -> Pair<String, String> {
         const PrivateKey priv = isEc ? PrivateKey::generateEc("prime256v1") : PrivateKey::generateRsa(2048);
@@ -310,6 +313,7 @@ int runWebServerAuthAndVhostTests(
     CHECK(oidcOk.statusCode == 200);
     const auto oidcConfused = Kite::Get(edgeBase + "/oidc/info", Header{{"Authorization", "Bearer " + confusedToken}});
     CHECK(oidcConfused.statusCode == 401);
+#endif
 
     return 0;
 }

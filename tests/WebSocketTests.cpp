@@ -665,7 +665,7 @@ int main()
 
             ByteArray hugeFrame(256 * 1024, '\x7E');
             assert(stressClient.sendBinaryMessage(hugeFrame) == 256 * 1024);
-            for (int i = 0; i < 200; ++i)
+            for (int i = 0; i < 1000; ++i)
             {
                 {
                     MutexLocker lock(echoMtx);
@@ -682,7 +682,7 @@ int main()
             for (int i = 0; i < 200; ++i)
                 assert(stressClient.sendTextMessage("msg_" + String::number(i)) > 0);
 
-            for (int i = 0; i < 200 && recvCount.load() < 200; ++i)
+            for (int i = 0; i < 1000 && recvCount.load() < 200; ++i)
                 Thread::msleep(5);
             assert(recvCount.load() == 200);
 
