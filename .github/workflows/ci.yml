@@ -170,6 +170,8 @@ jobs:
 
       - name: Build
         run: |
+          New-Item -ItemType Directory -Force -Path build-full\Release | Out-Null
+          Copy-Item -Force build-full\vcpkg_installed\x64-windows\bin\*.dll build-full\Release\
           $env:PATH = "$PWD\build-full\vcpkg_installed\x64-windows\bin;$env:PATH"
           cmake --build build-full --config Release --parallel
 
