@@ -167,6 +167,7 @@ int main()
     const auto postAutoWatch = Kite::Get(edgeBase + "/status");
     CHECK(postAutoWatch.statusCode == 200);
     CHECK(postAutoWatch.body == "auto-watched-ok");
+    edge.enableAutoReload(false);
 
 #if !defined(_WIN32)
     // Verify SIGHUP signal reload (used by `systemctl reload` with ExecReload=/bin/kill -HUP $MAINPID)
