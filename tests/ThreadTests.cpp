@@ -176,7 +176,7 @@ int main()
     // 5b. Elastic ThreadPool: lazy spawning, thread reuse, and expiryTimeout retirement
     {
         ThreadPool elasticPool(8);
-        elasticPool.setExpiryTimeout(60);
+        elasticPool.setExpiryTimeout(300);
         CHECK(elasticPool.runningThreadCount() == 0);
 
         // Sequential tasks should reuse the single spawned worker thread
@@ -188,14 +188,14 @@ int main()
         CHECK(elasticPool.runningThreadCount() == 1);
 
         // Wait past expiryTimeout -> idle worker should retire automatically down to minThreadCount (0)
-        for (int i = 0; i < 40 && elasticPool.runningThreadCount() > 0; ++i)
+        for (int i = 0; i < 80 && elasticPool.runningThreadCount() > 0; ++i)
             Thread::msleep(10);
         CHECK(elasticPool.runningThreadCount() == 0);
 
         // With minThreadCount = 2, warm threads stay alive past expiryTimeout
         elasticPool.setMinThreadCount(2);
         CHECK(elasticPool.runningThreadCount() == 2);
-        Thread::msleep(90);
+        Thread::msleep(350);
         CHECK(elasticPool.runningThreadCount() == 2);
     }
 
