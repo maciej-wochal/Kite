@@ -658,6 +658,7 @@ int main()
                     srvSsl.write("HTTP/1.1 200 OK\r\nContent-Length: 524288\r\nConnection: close\r\n\r\n", 1000);
                     ByteArray partial(8192, '\x77');
                     srvSsl.write(partial, 1000);
+                    Thread::msleep(25);
                     srvSsl.disconnectFromHost();
                 }
             );
@@ -666,7 +667,8 @@ int main()
             auto dropRes = Get(
                 "https://localhost:" + String::number(dropPort) + "/truncated-stream",
                 CaCertificate{trustedCert},
-                Timeout{2000}
+                Timeout{2000},
+                Kite::RetryPolicy::none()
             );
             assert(!dropRes.ok());
             assert(dropRes.error);
