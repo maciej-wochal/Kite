@@ -45,14 +45,13 @@ int main()
 
 - **Non-continuous ROI handling:** If a producer passes a non-continuous sub-matrix (e.g., `frame(roiRect)`), `writeMat` automatically clones it into a contiguous layout before copying pixels into shared memory.
 - **Duplicate skipping (`SkipUnmodified{true}`):** Consumers skip frames they have already processed without polling locks.
-- **Staleness protection (`MaxAge{100_ms}`):** Consumers automatically ignore frames older than the configured age threshold if an analytics worker stalls temporarily.
+- **Staleness protection (`MaxAge{100}`):** Consumers automatically ignore frames older than the configured age threshold if an analytics worker stalls temporarily.
 
 ### Camera Capture Producer Process
 
 ```cpp
 #include <Kite/Kite.h>
 #include <Kite/OpenCV.h>
-using namespace Kite::Literals;
 
 int main()
 {
@@ -79,7 +78,6 @@ int main()
 ```cpp
 #include <Kite/Kite.h>
 #include <Kite/OpenCV.h>
-using namespace Kite::Literals;
 
 int main()
 {
@@ -92,7 +90,7 @@ int main()
 
     // 1. Read from a specific camera channel with declarative Timeout, MaxAge, and SkipUnmodified
     cv::Mat gateFrame;
-    if (Kite::readMat(shm, gateFrame, "gate_north", Timeout{50_ms}, MaxAge{200_ms}, SkipUnmodified{true}))
+    if (Kite::readMat(shm, gateFrame, "gate_north", Timeout{50}, MaxAge{200}, SkipUnmodified{true}))
     {
         println("Gate frame: {}x{} type={}", gateFrame.cols, gateFrame.rows, gateFrame.type());
     }

@@ -85,11 +85,15 @@ if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
 ```cpp
 #include <Kite/Kite.h>
 
-CoreApplication app(argc, argv);
-String msg = Kite::format("Value: {:.2f}, hex: {:#x}", 3.14159, 255);
-kInfo() << msg;
+int main(int argc, char** argv)
+{
+    CoreApplication app(argc, argv);
+    String msg = Kite::format("Value: {:.2f}, hex: {:#x}", 3.14159, 255);
+    kInfo() << msg;
 
-File::writeText("output.txt", msg + "\n");
+    File::writeText("output.txt", msg + "\n");
+    return 0;
+}
 ```
 
 ### 3.2. HTTP POST with JSON & Bearer Auth

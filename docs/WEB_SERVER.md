@@ -58,7 +58,7 @@ Keep deployment settings (upstreams, rate limits, static roots, TLS certs) in an
 
 **`server.conf`**
 ```nginx
-limit_req_zone \$remote_addr zone=api_limit:10m rate=20r/s;
+limit_req_zone $remote_addr zone=api_limit:10m rate=20r/s;
 
 upstream worker_pool {
     least_conn;
@@ -68,7 +68,7 @@ upstream worker_pool {
 
 server {
     listen 8080;
-    server_name https://example.com default_server;
+    server_name example.com default_server;
     gzip on;
 
     # Emergency administrative block from config
@@ -80,14 +80,14 @@ server {
     location /worker/ {
         limit_req zone=api_limit burst=40 nodelay;
         proxy_pass http://worker_pool/;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
     }
 
     # Static assets
     location /assets/ {
         root /var/www/app;
-        try_files \$uri =404;
+        try_files $uri =404;
     }
 }
 ```
@@ -96,7 +96,7 @@ server {
 ```cpp
 #include <Kite/Kite.h>
 
-int main(int argc, char* argv)
+int main(int argc, char* argv[])
 {
     Application app(argc, argv);
 
@@ -152,20 +152,20 @@ int main()
     cfg.limitReqZones.append({"api_zone", "$remote_addr", 30.0, true});
 
     // 2. Define upstream pool
-    UpstreamGroup pool;
+    Kite::UpstreamGroup pool;
     pool.name = "backend_pool";
-    pool.policy = LoadBalancePolicy::LeastConnections;
+    pool.policy = Kite::LoadBalancePolicy::LeastConnections;
     pool.servers.append({"http://127.0.0.1:9001", 2});
     pool.servers.append({"http://127.0.0.1:9002", 1, 3, 10000, true}); // backup
     cfg.upstreams.append(std::move(pool));
 
     // 3. Configure virtual host and locations
-    WebServerVirtualHost vhost;
+    Kite::WebServerVirtualHost vhost;
     vhost.listens.append({"0.0.0.0", 8080, false, false, true});
     vhost.serverNames = {"_"};
     vhost.gzipEnabled = true;
 
-    WebServerLocationConfig apiLoc;
+    Kite::WebServerLocationConfig apiLoc;
     apiLoc.path = "/api/";
     apiLoc.proxyPass = "http://backend_pool/";
     apiLoc.hasLimitReq = true;
@@ -173,7 +173,7 @@ int main()
     apiLoc.proxySetHeaders.emplace_back("X-Forwarded-Proto", "$scheme");
     vhost.locations.append(std::move(apiLoc));
 
-    WebServerLocationConfig spaLoc;
+    Kite::WebServerLocationConfig spaLoc;
     spaLoc.path = "/";
     spaLoc.root = "/var/www/spa";
     spaLoc.tryFiles = {"$uri", "$uri/", "/index.html"};
@@ -214,7 +214,7 @@ http {
     # Primary web application
     server {
         listen 443 ssl default_server;
-        server_name https://example.com;
+        server_name example.com;
         ssl_certificate /etc/letsencrypt/live/https://example.com;
         ssl_certificate_key /etc/letsencrypt/live/https://example.com;
 
@@ -240,14 +240,18 @@ http {
 ```
 
 ```cpp
-WebServer web;
-web.getForHost("https://example.com", "/api/version", [](const HttpRequest&) {
-    return HttpResponse::json(R"({"app":"main","v":1})");
-});
-web.loadAllFromFile("/etc/kite/edge.conf");
-web.listenSsl(HostAddress::Any, 443,
-              "/etc/letsencrypt/live/https://example.com",
-              "/etc/letsencrypt/live/https://example.com");
+int main()
+{
+    WebServer web;
+    web.getForHost("example.com", "/api/version", [](const HttpRequest&) {
+        return HttpResponse::json(R"({"app":"main","v":1})");
+    });
+    web.loadAllFromFile("/etc/kite/edge.conf");
+    web.listenSsl(HostAddress::Any, 443,
+                  "/etc/letsencrypt/live/https://example.com",
+                  "/etc/letsencrypt/live/https://example.com");
+    return 0;
+}
 ```
 
 ---
@@ -257,11 +261,11 @@ web.listenSsl(HostAddress::Any, 443,
 `WebServer` natively supports `.htpasswd` Basic authentication (`apr1`, `bcrypt`, `SHA-256`/`512`, `SSHA`, plaintext), Bearer JWT verification (`HS256`, `RS256`, `ES256`), IP CIDR ACLs, automatic CORS `OPTIONS` preflight responses, and structured access logs:
 
 ```nginx
-log_format main '\(remote_addr -\)remote_user [\(time_local] "\)request" status body_bytes_sent';
+log_format main '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent';
 
 server {
     listen 8080;
-    server_name https://example.com;
+    server_name example.com;
     access_log /var/log/kite/access.log main;
 
     # CORS headers inherited by all locations
@@ -276,7 +280,7 @@ server {
 
         auth_basic "Internal Metrics";
         auth_basic_user_file /etc/kite/.htpasswd;
-        proxy_pass http://127.0.0;
+        proxy_pass http://127.0.0.1:9090;
     }
 
     # Asymmetric RS256/ES256 JWT protection for REST API
@@ -285,7 +289,7 @@ server {
         auth_jwt_public_key_file /etc/kite/jwt_public.pem;
         auth_jwt_issuer https://example.com;
 
-        proxy_pass http://127.0.0;
+        proxy_pass http://127.0.0.1:8081;
     }
 }
 ```
@@ -297,10 +301,13 @@ server {
 `map` blocks evaluate source variables (`$http_origin`, `$uri`, `$http_x_api_version`, etc.) using exact strings or PCRE regular expressions (`~` case-sensitive, `~*` case-insensitive) and expose the result as `$target_var`:
 
 ```nginx
-map \$http_origin \(cors_origin { default                     ""; "https://example.com"   "https://example.com"; ~^https://.*\.example\.com\$ \)http_origin;
+map $http_origin $cors_origin {
+    default                     "";
+    "https://example.com"       "https://example.com";
+    ~^https://.*\.example\.com$ $http_origin;
 }
 
-map \(http_x_env\)backend_port {
+map $http_x_env $backend_port {
     default 9001;
     staging 9002;
     canary  9003;
@@ -308,10 +315,10 @@ map \(http_x_env\)backend_port {
 
 server {
     listen 8080;
-    add_header Access-Control-Allow-Origin \$cors_origin always;
+    add_header Access-Control-Allow-Origin $cors_origin always;
 
     location /api/ {
-        proxy_pass http://127.0.0;
+        proxy_pass http://127.0.0.1:9001;
     }
 }
 ```

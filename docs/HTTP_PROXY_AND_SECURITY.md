@@ -25,12 +25,12 @@ int main()
     HttpProxy proxy;
 
     // 1. Configure an upstream pool with weighted least-connections & backup failover
-    UpstreamGroup apiPool;
+    Kite::UpstreamGroup apiPool;
     apiPool.name = "api_cluster";
-    apiPool.policy = LoadBalancePolicy::LeastConnections;
-    apiPool.servers.append(UpstreamServer{"http://10.0.1.10:8080", /*weight=*/3, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
-    apiPool.servers.append(UpstreamServer{"http://10.0.1.11:8080", /*weight=*/2, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
-    apiPool.servers.append(UpstreamServer{"http://10.0.1.99:8080", /*weight=*/1, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/true});
+    apiPool.policy = Kite::LoadBalancePolicy::LeastConnections;
+    apiPool.servers.append(Kite::UpstreamServer{"http://10.0.1.10:8080", /*weight=*/3, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
+    apiPool.servers.append(Kite::UpstreamServer{"http://10.0.1.11:8080", /*weight=*/2, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
+    apiPool.servers.append(Kite::UpstreamServer{"http://10.0.1.99:8080", /*weight=*/1, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/true});
     proxy.addUpstream(std::move(apiPool));
 
     // 2. Global IP ACL and leaky-bucket rate limit (50 req/s, burst 100)
@@ -42,8 +42,7 @@ int main()
     ProxyOptions apiOpts;
     apiOpts.stripPrefix = "/api";
     apiOpts.connectTimeoutMs = 3000;
-    apiOpts.readTimeoutMs = 15000;
-    apiOpts.enableKeepAlivePool = true;
+    apiOpts.ioTimeoutMs = 15000;
     proxy.routeToUpstream("/api/*", "api_cluster", apiOpts);
 
     // 4. Route WebSocket traffic directly to a real-time worker
@@ -72,8 +71,7 @@ int main()
 | :--- | :--- | :--- |
 | `stripPrefix` | `""` | Prefix removed from the incoming path before forwarding to the upstream target. |
 | `connectTimeoutMs` | `5000` | Maximum time in milliseconds to establish an upstream TCP/TLS connection. |
-| `readTimeoutMs` | `15000` | Maximum time in milliseconds to wait for an upstream response. |
-| `enableKeepAlivePool` | `true` | Reuses idle upstream HTTP/1.1 keep-alive sockets across requests. |
+| `ioTimeoutMs` | `15000` | Maximum time in milliseconds to wait for upstream socket I/O. |
 | `allowWebSocketUpgrade` | `true` | Automatically switches `Upgrade: websocket` requests into full-duplex multiplexed tunnels. |
 | `verifyUpstreamSsl` | `true` | Verifies TLS certificates when proxying to `https://` upstreams. |
 | `addForwardedHeaders` | `true` | Injects `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, and `X-Real-IP`. |
@@ -97,8 +95,11 @@ acl.addRule(AccessControlList::Action::Allow, "10.0.0.0/8");
 acl.addRule(AccessControlList::Action::Allow, "2001:db8::/32");
 acl.addRule(AccessControlList::Action::Deny,  "all");
 
-if (!acl.isAllowed(req.peerAddress().toString()))
-    return HttpResponse(403, "Forbidden");
+server.get("/internal", [&acl](const HttpRequest& req) {
+    if (!acl.isAllowed(req.peerAddress().toString()))
+        return HttpResponse(403, "Forbidden");
+    return HttpResponse::ok("Allowed");
+});
 ```
 
 ### Leaky-Bucket Rate Limiting (`LeakyBucketRateLimiter`)
@@ -180,8 +181,8 @@ server.get("/api/profile", [&verifier](const HttpRequest& req) {
 int main()
 {
     const String email = "alice@gmail.com";
-    const String clientId = Environment::get("OAUTH_CLIENT_ID");
-    const String clientSecret = Environment::get("OAUTH_CLIENT_SECRET");
+    const String clientId = Kite::Env::get("OAUTH_CLIENT_ID");
+    const String clientSecret = Kite::Env::get("OAUTH_CLIENT_SECRET");
 
     // 1. Auto-discover OAuth2 endpoints & SMTP server settings from email domain
     OAuth2MailProfile profile = OAuth2AutoDiscovery::discoverForEmail(email, clientId, clientSecret);
@@ -192,8 +193,7 @@ int main()
     }
 
     // 2. Run PKCE authorization flow (starts temporary local listener on 127.0.0.1)
-    OAuth2Client oauth;
-    OAuth2Result authRes = oauth.authorizeInteractive(
+    OAuth2Result authRes = OAuth2Client::authorizeInteractive(
         profile.oauth,
         [](const String& authUrl) {
             println("Open this URL in your browser to authorize:\n{}", authUrl);
@@ -203,36 +203,37 @@ int main()
 
     if (!authRes.ok())
     {
-        eprintln("OAuth2 error: {}", authRes.error);
+        eprintln("OAuth2 error: {}", authRes.errorString);
         return 1;
     }
 
     // Persist token (includes accessToken, refreshToken, expiresAtEpochSec)
-    File::writeText("oauth_token.json", authRes.token.toJson());
+    File::writeText("oauth_token.json", authRes.token.toJson().toString());
 
     // 3. Refresh expired token automatically before sending mail
-    OAuth2Token token = OAuth2Token::fromJson(File::readText("oauth_token.json"));
+    OAuth2Token token = OAuth2Token::fromJson(JsonDocument::fromJson(File::readText("oauth_token.json")).object());
     if (token.isExpired())
     {
-        OAuth2Result refreshed = oauth.refresh(profile.oauth, token);
+        OAuth2Result refreshed = OAuth2Client::refresh(profile.oauth, token.refreshToken);
         if (refreshed.ok())
         {
             token = refreshed.token;
-            File::writeText("oauth_token.json", token.toJson());
+            File::writeText("oauth_token.json", token.toJson().toString());
         }
     }
 
     // 4. Send email via SmtpClient using XOAUTH2
     SmtpClient smtp;
-    smtp.setHost(profile.smtpHost, profile.smtpPort);
-    smtp.setEncryption(profile.useStartTls ? SmtpEncryption::StartTls : SmtpEncryption::SslTls);
-    smtp.setOAuth2Token(email, token.accessToken);
+    smtp.setHost(profile.smtpHost);
+    smtp.setPort(profile.smtpPort);
+    smtp.setEncryptionMode(profile.useStartTls ? SmtpClient::StartTls : SmtpClient::SslTls);
+    smtp.setOAuth2Credentials(email, token.accessToken);
 
     MailMessage msg;
     msg.setFrom(email);
     msg.addTo("bob@example.com");
     msg.setSubject("Sent via Kite OAuth2 XOAUTH2");
-    msg.setBody("Authenticated with RFC 7636 PKCE and XOAUTH2.");
+    msg.setText("Authenticated with RFC 7636 PKCE and XOAUTH2.");
 
     if (smtp.send(msg))
         println("Email sent successfully!");

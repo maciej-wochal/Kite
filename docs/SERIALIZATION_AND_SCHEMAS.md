@@ -62,14 +62,16 @@ int main()
         </device>
     )");
 
-    XmlElement root = doc.rootElement();
-    println("Device #{}: {}", root.attribute("id"), root.firstChildElement("name").text());
+    XmlElement root = doc.root();
+    if (const XmlElement* nameEl = root.firstChild("name"))
+        println("Device #{}: {}", root.attribute("id"), nameEl->text());
 
     // 2. Build a SOAP 1.2 request with WS-Security PasswordDigest
-    SoapEnvelope soap(SoapVersion::Soap12);
-    soap.setWsSecurityUsernameToken("admin", "secret123", /*useDigest=*/true);
-    XmlElement body = soap.addBodyElement("GetStreamUri", "http://onvif.org");
-    body.addChildElement("ProfileToken").setText("MainProfile");
+    SoapEnvelope soap(SoapEnvelope::Soap12);
+    soap.addWsSecurity("admin", "secret123", /*useDigest=*/true);
+    soap.addNamespace("trt", "http://onvif.org");
+    XmlElement& body = soap.addBodyElement("trt:GetStreamUri");
+    body.addChild("trt:ProfileToken", "MainProfile");
 
     const String xmlPayload = soap.toXml();
     return 0;
@@ -87,7 +89,7 @@ int main()
 
 int main()
 {
-    CsvDocument csv = CsvDocument::fromString(
+    CsvDocument csv = CsvDocument::fromCsv(
         "sensor_id;location;temperature;online\n"
         "101;Boiler Room;72.4;true\n"
         "102;Cooling Tower;18.9;true\n"
@@ -95,14 +97,14 @@ int main()
 
     for (const CsvRow& row : csv.rows())
     {
-        if (row.get("online").toBool())
+        if (row["online"] == "true")
             println("Sensor {} ({}): {:.1f} C",
-                    row.get("sensor_id").toInt(),
-                    row.get("location").toString(),
-                    row.get("temperature").toDouble());
+                    row["sensor_id"].toInt(),
+                    row["location"],
+                    row["temperature"].toDouble());
     }
 
-    csv.save("report.csv", CsvOptions::excel());
+    csv.toFile("report.csv", CsvOptions::excel());
     return 0;
 }
 ```
@@ -143,23 +145,23 @@ int main()
 {
     // 1. One-line directory archive creation & extraction
     Pack("dist/", "release.tar.gz");
-    Unpack("release.tar.gz", "unpacked_release/");
+    Unpack("release.tar.gz", Destination{"unpacked_release/"});
 
     // 2. Lazy zero-copy archive inspection + selective extraction
-    Archive zip("bundle.zip", Archive::ReadOnly);
-    for (const ArchiveEntryView& entry : zip.entryViews())
+    Archive zip = Archive::fromFile("bundle.zip");
+    for (const auto& entry : zip.entryViews())
     {
-        if (entry.name.endsWith(".json") && entry.uncompressedSize < 1 * MB)
+        if (entry.name().endsWith(".json") && entry.size() < 1 * MB)
         {
-            ByteArray jsonBytes = zip.read(entry.name);
-            println("Read {} ({} bytes)", entry.name, jsonBytes.size());
+            ByteArray jsonBytes = entry.read();
+            println("Read {} ({} bytes)", entry.name(), jsonBytes.size());
         }
     }
 
     // 3. Direct buffer compression (Gzip / Zlib / Deflate)
     ByteArray raw("Repeated payload data...");
-    ByteArray gz = raw.compressed(CompressionFormat::Gzip);
-    ByteArray restored = gz.uncompressed(CompressionFormat::Gzip);
+    ByteArray gz = raw.compressed(Kite::CompressionFormat::Gzip);
+    ByteArray restored = gz.uncompressed(Kite::CompressionFormat::Gzip);
     return 0;
 }
 ```

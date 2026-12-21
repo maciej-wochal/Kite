@@ -14,11 +14,10 @@ Kite provides two complementary communication layers with zero external dependen
 
 ## 1. Multi-Channel `SharedMemory` & `SystemSemaphore`
 
-`SharedMemory` supports both raw byte buffers and **named multi-channel slots** inside a single shared segment. Each channel maintains its own monotonic sequence number and timestamp so consumers can skip already-seen frames (`SkipUnmodified{true}`) and ignore stale data (`MaxAge{100_ms}`):
+`SharedMemory` supports both raw byte buffers and **named multi-channel slots** inside a single shared segment. Each channel maintains its own monotonic sequence number and timestamp so consumers can skip already-seen frames (`SkipUnmodified{true}`) and ignore stale data (`MaxAge{100}`):
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 struct SensorSnapshot
 {
@@ -47,13 +46,13 @@ int main()
     }
 
     // 3. Producer writes typed snapshots to named channels ("line_a", "line_b")
-    shm.write("line_a", SensorSnapshot{101, 42.5, 6.1});
-    shm.write("line_b", SensorSnapshot{202, 39.8, 5.9});
+    shm.write(SensorSnapshot{101, 42.5, 6.1}, "line_a");
+    shm.write(SensorSnapshot{202, 39.8, 5.9}, "line_b");
 
     // 4. Consumer reads only fresh, unseen updates across any channel
     SensorSnapshot latest{};
     String channelName;
-    while (shm.readAny(latest, &channelName, SkipUnmodified{true}, MaxAge{500_ms}))
+    while (shm.readAny(latest, channelName, /*timeoutMs=*/0, /*maxAgeMs=*/500, /*skipUnmodified=*/true))
     {
         println("[{}] frame={} temp={:.1f}C pressure={:.2f} bar",
                 channelName, latest.frameId, latest.temperatureC, latest.pressureBar);
@@ -71,7 +70,6 @@ Use `LocalServer` and `LocalSocket` for ordered command/response protocols, JSON
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 int main()
 {
@@ -94,14 +92,14 @@ int main()
             auto peer = server.nextPendingConnection();
             if (peer && peer->waitForReadyRead(1000))
             {
-                String request = peer->readLine().trimmed();
+                String request = peer->readLine().toString().trimmed();
                 println("Daemon received: {}", request);
                 peer->writeLine(R"({"status":"reloaded"})");
             }
         }
 
         if (client.waitForReadyRead(1000))
-            println("Client reply: {}", client.readLine().trimmed());
+            println("Client reply: {}", client.readLine().toString().trimmed());
     }
 
     server.close();
@@ -117,37 +115,33 @@ int main()
 
 ```cpp
 #include <Kite/Kite.h>
-using namespace Kite::Literals;
 
 int main()
 {
     // 1. Start a multi-client WebSocket server
     WebSocketServer wsServer("KiteRealtimeServer");
+    wsServer.onNewConnection = [&wsServer](std::shared_ptr<WebSocket> session) {
+        session->onTextMessageReceived = [&wsServer](const String& msg) {
+            println("Server received: {}", msg);
+            wsServer.broadcastText("Broadcast: " + msg);
+        };
+    };
     wsServer.listen(HostAddress::LocalHost, 0);
     const uint16 port = wsServer.serverPort();
 
     // 2. Connect a WebSocket client with auto-reconnect
     WebSocket client;
     client.setAutoReconnect(true);
-    client.onConnected([&client] {
+    client.onConnected = [&client] {
         client.sendTextMessage(R"({"hello":"server"})");
-    });
-    client.onTextMessage([](const String& msg) {
+    };
+    client.onTextMessageReceived = [](const String& msg) {
         println("Client received: {}", msg);
-    });
+    };
 
     client.open(Url{format("ws://127.0.0.1:{}/stream", port)});
 
-    if (wsServer.waitForNewConnection(1000))
-    {
-        auto session = wsServer.nextPendingConnection();
-        session->onTextMessage([&wsServer](const String& msg) {
-            println("Server received: {}", msg);
-            wsServer.broadcastText("Broadcast: " + msg);
-        });
-    }
-
-    Thread::sleep(100_ms);
+    Thread::msleep(100);
     client.close();
     wsServer.close();
     return 0;
@@ -162,16 +156,15 @@ int main()
 
 ```cpp
 #include <Kite/Kite.h>
-using namespace Kite::Literals;
 
 int main()
 {
     MqttConnectOptions opts;
     opts.clientId = "gateway-01";
     opts.cleanSession = true;
-    opts.keepAliveSec = 30;
+    opts.keepAliveSeconds = 30;
     opts.autoReconnect = true;
-    opts.will = MqttWill{"devices/gateway-01/status", ByteArray("offline"), /*qos=*/1, /*retain=*/true};
+    opts.will = MqttWill{"devices/gateway-01/status", ByteArray("offline"), MqttQoS::AtLeastOnce, /*retain=*/true};
 
     MqttClient mqtt;
     mqtt.onMessage([](const MqttMessage& msg) {
@@ -180,8 +173,8 @@ int main()
 
     if (mqtt.connect(Url{"mqtt://127.0.0.1:1883"}, opts))
     {
-        mqtt.subscribe("devices/+/telemetry/#", /*qos=*/1);
-        mqtt.publish("devices/gateway-01/status", "online", /*qos=*/1, /*retain=*/true);
+        mqtt.subscribe("devices/+/telemetry/#", MqttQoS::AtLeastOnce);
+        mqtt.publish("devices/gateway-01/status", "online", MqttQoS::AtLeastOnce, /*retain=*/true);
 
         // ... application loop ...
         mqtt.disconnect();

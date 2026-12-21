@@ -14,20 +14,19 @@ Kite includes a complete, cross-platform concurrency and background daemon stack
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 int main()
 {
     ThreadPool pool;
     pool.setMinThreadCount(2);
     pool.setMaxThreadCount(16);
-    pool.setExpiryTimeout(10_s);
+    pool.setExpiryTimeout(10000);
 
     for (int i = 0; i < 32; ++i)
     {
         pool.start([i] {
             println("Task {} running on thread {}", i, Thread::currentThreadId());
-            Thread::sleep(20_ms);
+            Thread::msleep(20);
         });
     }
 
@@ -44,17 +43,16 @@ int main()
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 int fetchOrderCount()
 {
-    Thread::sleep(25_ms);
+    Thread::msleep(25);
     return 14;
 }
 
 double fetchRevenue()
 {
-    Thread::sleep(40_ms);
+    Thread::msleep(40);
     return 3890.50;
 }
 
@@ -88,18 +86,16 @@ int main()
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 int main()
 {
     Channel<String> jobs(8); // Capacity = 8 items
-    CancelToken deadline = CancelToken::withTimeout(2_s);
 
-    auto producer = Async([jobs, deadline]() mutable {
+    auto producer = Async([jobs]() mutable {
         for (int i = 1; i <= 5; ++i)
         {
-            if (!jobs.send(format("job-{}", i), deadline))
-                break;
+            if (!jobs.trySend(format("job-{}", i)))
+                jobs.send(format("job-{}", i));
         }
         jobs.close(); // Unblocks waiting consumers cleanly
     });
@@ -122,16 +118,18 @@ int main()
 `ThreadGroup<T>` manages collections of `Thread` (or custom `Thread` subclasses) with `Item` predicates:
 
 ```cpp
-ThreadGroup workers;
-workers.add(Thread::create([](Thread& self) {
+ThreadGroup<> workers;
+auto* sync = workers.add([](Thread& self) {
     while (!self.isInterruptionRequested())
-        Thread::sleep(50_ms);
-}), "SyncWorker");
+        Thread::msleep(50);
+});
+sync->setName("SyncWorker");
 
-workers.add(Thread::create([](Thread& self) {
+auto* metrics = workers.add([](Thread& self) {
     while (!self.isInterruptionRequested())
-        Thread::sleep(50_ms);
-}), "MetricsWorker");
+        Thread::msleep(50);
+});
+metrics->setName("MetricsWorker");
 
 workers.startAll();
 
@@ -155,46 +153,42 @@ workers.waitAll();
 
 ```cpp
 #include <Kite/Kite.h>
-using namespace Kite::Literals;
 
-int main(int argc, char* argv)
+int main(int argc, char* argv[])
 {
     Service svc(
         "telemetry-agent",
         DisplayName{"Kite Telemetry Agent"},
         Description{"Collects industrial sensor telemetry and forwards batches"},
-        AutoStart{},
+        AutoStart{true},
         LogFile{"/var/log/kite/telemetry.log"},
         MaxLogFileSize{10 * MB},
         MaxLogFiles{5},
         CompressRotatedLogs{true},
         SystemLog{true},
-        WatchdogInterval{15_s},
-        AutoWatchdog
+        WatchdogInterval{15000},
+        AutoWatchdog{}
     );
 
-    svc.onStart([](Service& self) {
+    svc.onStart([&svc]() {
         kInfo() << "Service started";
-        while (self.isRunning())
+        while (svc.isRunning())
         {
             // Perform periodic work...
-            Thread::sleep(250_ms);
+            Thread::msleep(250);
         }
+        return true;
     });
 
-    svc.onReload([](Service&) {
+    svc.onReload([]() {
         kInfo() << "Reloading configuration on SIGHUP / service reload";
     });
 
-    svc.onStop([](Service&) {
+    svc.onStop([]() {
         kInfo() << "Service shutting down cleanly";
     });
 
     // Handles --install, --uninstall, --start, --stop, --status, --console automatically
-    int cliResult = 0;
-    if (svc.handleCommandLine(argc, argv, &cliResult))
-        return cliResult;
-
     return svc.run(argc, argv);
 }
 ```
@@ -207,26 +201,25 @@ int main(int argc, char* argv)
 
 ```cpp
 #include <Kite/Kite.h>
-using namespace Kite::Literals;
 
 int main()
 {
     Scheduler scheduler;
 
     // Fixed-interval task (non-overlapping by default)
-    scheduler.every(30_s, [] {
+    scheduler.every(Seconds(30), "health_check", [] {
         kInfo() << "Running 30-second health check";
     });
 
     // Standard 5-field cron expression (every day at 02:15)
-    scheduler.every("15 2 * * *", [] {
+    scheduler.every("15 2 * * *", "nightly_maintenance", [] {
         kInfo() << "Running nightly database maintenance";
     });
 
     // Cron expression with overlap explicitly allowed
-    scheduler.every("*/5 * * * *", AllowOverlap{true}, [] {
+    scheduler.every("*/5 * * * *", "external_sync", [] {
         kInfo() << "Syncing external feed every 5 minutes";
-    });
+    }, Kite::AllowOverlap{true});
 
     scheduler.start();
     // ... application runs ...

@@ -2,9 +2,9 @@
 
 Kite replaces verbose C++ `<filesystem>`, `std::ifstream`, `fork`/`exec`, `CreateProcess`, and `dlopen`/`LoadLibrary` boilerplate with concise, declarative, cross-platform APIs in `<Kite/Core.h>`:
 
-- **`Kite::File`** (`#include <Kite/File.h>`) — One-line file reads/writes (`readText`, `writeText`, `readAll`, `writeLine`), atomic file replacement (`replaceAtomic`), and zero-copy forward/reverse chunked `lineViews()` pipelines.
+- **`Kite::File`** (`#include <Kite/File.h>`) — One-line file reads/writes (`readText`, `writeText`, `readAll`, `writeLine`), stream helpers (`readStream`, `writeStream`), and zero-copy forward/reverse chunked `lineViews()` pipelines.
 - **`Kite::Dir` & `FileInfo`** (`#include <Kite/Dir.h>`) — Declarative directory traversal (`walk()`), predicate filtering (`where(Item...)`), batch copy/removal (`copyTo`, `removeAll`) with `CancelToken` deadlines, and recursive directory removal.
-- **`Kite::Watch` & `FileSystemWatcher`** (`#include <Kite/Dir.h>`) — Native OS file/directory monitoring (`inotify` on Linux, `kqueue` on macOS, `ReadDirectoryChangesW` on Windows) with event filtering (`FileChange::Modified`, `NameFilters`) and lambda callbacks.
+- **`Kite::Watch` & `FileSystemWatcher`** (`#include <Kite/FileSystemWatcher.h>`) — Native OS file/directory monitoring (`inotify` on Linux, `kqueue` on macOS, `ReadDirectoryChangesW` on Windows) with event inspection (`ev.isCreated()`, `ev.isModified()`, `NameFilters`) and lambda callbacks.
 - **`Kite::Process` & `Kite::Run`** (`#include <Kite/Process.h>`) — Cross-platform child process execution with `Args`, `WorkDir`, `Env`, `StdIn`, `Timeout` / `CancelToken`, process piping (`pipeTo`), streaming output callbacks, and process-tree termination.
 - **`Kite::Library`** (`#include <Kite/Library.h>`) — Cross-platform shared library loader (`.so` / `.dylib` / `.dll`) with typed `resolve<Sig>("symbol")` and one-line `tryCall<Sig>(...)`.
 
@@ -25,10 +25,11 @@ int main()
         .takeWhile(Item.startsWith("2026-12-21"))
         .toList();
 
-    // 2. Extract only [ERROR] lines to a separate file without loading the input into RAM
-    File::lines("/var/log/app.log")
-        .where(Item.contains("[ERROR]"))
-        .writeTo("errors_today.log");
+    // 2. Extract only [ERROR] lines and join into a single output payload
+    File::writeText("errors_today.log",
+        File::lineViews("/var/log/app.log")
+            .where(Item.contains("[ERROR]"))
+            .join("\n"));
 
     // 3. Slice a specific INI section declaratively
     StringList dbLines = File::lineViews("settings.ini")
@@ -38,8 +39,8 @@ int main()
         .where(not Item.isEmpty() and not Item.startsWith("#"))
         .toList();
 
-    // 4. Atomic file write (writes temp file + fsync + atomic rename)
-    File::writeTextAtomic("config.json", R"({"version":2})");
+    // 4. One-line UTF-8 text write
+    File::writeText("config.json", R"({"version":2})");
     return 0;
 }
 ```
@@ -52,7 +53,6 @@ int main()
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 int main()
 {
@@ -63,8 +63,8 @@ int main()
     // 2. Copy headers larger than 10 KiB with a 5-second cooperative deadline
     auto copyStats = Dir("include").walk({"*.h"}, Dir::Files)
         .where(Item.size() > 10 * KB)
-        .copyTo("dist/include/", Overwrite{true}, CancelToken::withTimeout(5_s));
-    println("Copied {} files ({} bytes)", copyStats.count, copyStats.bytes);
+        .copyTo("dist/include/", Overwrite{true}, CancelToken(Timeout{5000}));
+    println("Copied {} files", copyStats.count);
 
     // 3. Remove stale temporary artifacts matching a predicate
     auto cleanStats = Dir("build/").walk()
@@ -80,7 +80,7 @@ int main()
 
 ## 3. Live File & Directory Watching (`Kite::Watch` / `FileSystemWatcher`)
 
-`Watch(...)` sets up a background `FileSystemWatcher` in a single expression with event type filters (`FileChange::Created`, `FileChange::Modified`, `FileChange::Removed`) and wildcard `NameFilters`:
+`Watch(...)` sets up a background `FileSystemWatcher` in a single expression with wildcard `NameFilters` and `FileChange` event inspection (`ev.isCreated()`, `ev.isModified()`, `ev.isRemoved()`):
 
 ```cpp
 #include <Kite/Core.h>
@@ -89,10 +89,11 @@ int main()
 {
     auto watcher = Watch(
         "conf.d/",
-        FileChange::Modified | FileChange::Created,
         NameFilters{"*.conf", "*.json"},
-        [](const String& path, FileChange change) {
-            println("Config changed: {} (event={})", path, static_cast<int>(change));
+        PollInterval(50),
+        [](const FileChange& ev) {
+            if (ev.isModified() || ev.isCreated())
+                println("Config changed: {} (event={})", ev.path, static_cast<int>(ev.type));
         }
     );
 
@@ -116,7 +117,6 @@ int main()
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 int main()
 {
@@ -125,7 +125,7 @@ int main()
         "git",
         Args{"log", "-n", "5", "--oneline"},
         WorkDir{"."},
-        Timeout{5_s}
+        Timeout{5000}
     );
 
     if (gitRes.ok())
@@ -138,7 +138,7 @@ int main()
         "grep",
         Args{"-i", "error"},
         StdIn{"INFO: boot\nERROR: sensor timeout\nINFO: recovered\n"},
-        Timeout{2_s}
+        Timeout{2000}
     );
     println("Matched line: {}", grepRes.outputText().trimmed());
 

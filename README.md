@@ -40,7 +40,7 @@ Writing high-performance C++ shouldn't mean drowning in 20 lines of boilerplate 
 ```cpp
 #include <Kite/Kite.h>
 
-int main()
+int main(int argc, char* argv[])
 {
     // 1. Reverse-read large logs in 16 KB chunks and stop on mismatch
     StringList recentLogs = File::lineViews("app.log")
@@ -61,20 +61,21 @@ int main()
         .totalSize();
     auto copied = Dir("include").walk({"*.h"}, Dir::Files)
         .where(Item.size() > 10 * KB)
-        .copyTo("dist/include/", Overwrite{true}, CancelToken(5_s));
+        .copyTo("dist/include/", Overwrite{true}, CancelToken(Timeout{5000}));
     auto cleaned = Dir("build/").walk()
         .where(Item.isFile() and Item.name().endsWith(".tmp"))
         .removeAll();
     println("Headers: {} B, copied: {}, cleaned: {}",
             headerBytes, copied.count, cleaned.count);
 
-    // 4. Streaming log filtering to disk without loading file into RAM
-    File::lines("app.log")
-        .where(Item.contains("[ERROR]"))
-        .writeTo("errors_only.log");
+    // 4. Streaming log filtering without intermediate StringList allocations
+    File::writeText("errors_only.log",
+        File::lineViews("app.log")
+            .where(Item.contains("[ERROR]"))
+            .join("\n"));
 
     // 5. Declarative actions on ThreadGroup and custom user structs
-    ThreadGroup workers;
+    ThreadGroup<> workers;
     bool anyActive = workers.any(Item.isRunning());
     workers.stopWhere(Item.name().startsWith("Sync"));
 
@@ -172,13 +173,12 @@ Generate zero-overhead, strongly typed C++20 structs and SQL tables at build tim
 #include "ClusterSchema.h"
 #include "SensorsCsvSchema.h"
 #include "ServiceSettingsSchema.h"
-using namespace Kite::Literals;
 
 int main()
 {
     // 1. Versioned migrations & type-safe SQL DSL -> generated structs
     SqlDatabase::addDatabase(
-        "QSQLITE", "telemetry", DatabaseName{"app.db"}, Timeout{5_s}
+        "QSQLITE", "telemetry", DatabaseName{"app.db"}, Timeout{5000}
     );
     // Applies pending 001_*.sql -> 002_*.sql inside atomic transactions
     Db::Telemetry::migrate();
@@ -220,12 +220,11 @@ int main()
 
 ```cpp
 #include <Kite/Kite.h>
-using namespace Kite::Literals;
 
 int computeAnswer()
 {
     println("[worker 1] computing...");
-    Thread::sleep(80_ms);
+    Thread::msleep(80);
     println("[worker 1] done");
     return 42;
 }
@@ -233,7 +232,7 @@ int computeAnswer()
 String fetchDeviceName()
 {
     println("[worker 2] querying device...");
-    Thread::sleep(30_ms);
+    Thread::msleep(30);
     println("[worker 2] done");
     return "PLC-01";
 }
@@ -242,7 +241,7 @@ void produceReadings(Channel<int> ch)
 {
     for (int v : {10, 20})
     {
-        Thread::sleep(30_ms);
+        Thread::msleep(30);
         println("[producer] sending {}", v);
         ch.send(v);
     }
@@ -252,7 +251,7 @@ void produceReadings(Channel<int> ch)
 
 void cancelAfterDelay(CancelToken token)
 {
-    Thread::sleep(50_ms);
+    Thread::msleep(50);
     println("[watchdog] requesting cancel");
     token.cancel();
 }
@@ -280,7 +279,7 @@ int main()
     println("[main] manual canceled={}, isCanceled={}",
             proc.canceled, token.isCanceled());
 
-    CancelToken deadline(100_ms);
+    CancelToken deadline(Timeout{100});
     ProcessResult timed = Run("sleep", Args{"10"}, deadline);
     println("[main] deadline canceled={}, isExpired={}",
             timed.canceled, deadline.isExpired());
@@ -318,15 +317,13 @@ HttpResponse handleStatus(const HttpRequest& req)
 
 int main()
 {
-    using namespace Kite::Literals;
-
     HttpServer server;
     server.get("/api/status", handleStatus);
     server.listen(HostAddress::Any, 8080);
 
-    auto reply = Get(Url{"http://localhost:8080/api/status"}, Timeout{2_s});
+    auto reply = Get(Url{"http://localhost:8080/api/status"}, Timeout{2000});
     if (reply.ok())
-        println("Response: {}", reply.text());
+        println("Response: {}", reply.text);
 
     server.stop();
     return 0;
@@ -335,6 +332,7 @@ int main()
 
 > Building a full production edge server with virtual hosts, TLS SNI, upstream load balancing, rate limiting, Basic/JWT auth, and live config hot-reload alongside zero-overhead C++ routes? See **[`WebServer` (`docs/WEB_SERVER.md`)](docs/WEB_SERVER.md)**:
 > ```cpp
+> CoreApplication app(argc, argv);
 > WebServer web;
 > web.enableAutoReload(true); // Watches server.conf, includes & TLS certs on disk
 > web.get("/api/health", [](const HttpRequest&) { return HttpResponse::json(R"({"status":"ok"})"); });
@@ -347,7 +345,6 @@ int main()
 
 ```cpp
 #include <Kite/Core.h>
-using namespace Kite::Literals;
 
 struct Telemetry
 {
@@ -367,13 +364,13 @@ int main()
     }
 
     SharedMemory shm("telemetry_bus");
-    if (shm.create(4_MiB))
+    if (shm.create(4 * MiB))
     {
         shm.write(Telemetry{101, 23.7}, "Sensors");
         shm.write(ByteArray("ONLINE"), "Status");
 
         Telemetry tel;
-        if (shm.read(tel, "Sensors", Timeout{1_s}, MaxAge{5000}))
+        if (shm.read(tel, "Sensors", Timeout{1000}, MaxAge{5000}))
             kInfo() << "Telemetry #" << tel.seq << "temp:" << tel.temp;
     }
     return 0;
@@ -404,11 +401,11 @@ int main()
     int port = cluster.atPath("nodes[0].net.port").toInt(); // 502
 
     // Symmetric AES-256-GCM encryption & Ed25519 digital signatures
-    SecureByteArray key = RandomGenerator::systemBytes(32);
-    ByteArray encrypted = Cipher::encryptAes256Gcm(
-        jsonText.toByteArrayView(), key
+    SecureByteArray key = Cipher::generateSecureKey();
+    ByteArray encrypted = Cipher::encrypt(
+        jsonText.toByteArrayView(), key, Cipher::Aes256Gcm
     );
-    ByteArray decrypted = Cipher::decryptAes256Gcm(encrypted, key);
+    ByteArray decrypted = Cipher::decrypt(encrypted, key, Cipher::Aes256Gcm);
 
     PrivateKey signKey = PrivateKey::generateEd25519();
     ByteArray signature = signKey.signMessage(decrypted);
@@ -429,7 +426,7 @@ int main()
     // Lazy archive inspection & selective extraction with logging
     ArchiveResult res = Archive::fromFile("backup.tar.gz").entryViews()
         .where(Item.isFile() and Item.name().endsWith(".txt")
-               and Item.size() < 1_MiB)
+               and Item.size() < 1 * MiB)
         .log("[{}/{}] Extracting: {} ({} B)",
              Item.index + 1, Item.total, Item.path(), Item.size())
         .extractTo("restored_txt/");
@@ -453,8 +450,8 @@ int main()
 
     kInfo() << "Starting in:" << Application::applicationDirPath();
 
-    // One-liner UTF-8 line & text file helpers
-    File::writeLine("note.txt", "Quick text write");
+    // One-liner UTF-8 text & line file helpers
+    File::writeText("note.txt", "Quick text write\n");
     String text = File::readText("note.txt");
 
     // Stream-based I/O (RAII file, process, socket & line loops)
