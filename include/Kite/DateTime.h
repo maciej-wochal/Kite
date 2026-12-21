@@ -2581,10 +2581,29 @@ namespace Kite
             case ISODate:
             case ISODateWithMs:
             {
-                if (text.size() != 10)
+                if (text.size() != 10 || text.at(4) != '-' || text.at(7) != '-')
                     return {};
-                const DateTime dt = DateTime::fromIsoString(text);
-                return dt.isValid() ? Date(dt.year(), dt.month(), dt.day()) : Date();
+                auto parseDigits = [](StringView sv, int& out) noexcept -> bool
+                {
+                    int acc = 0;
+                    for (std::size_t i = 0; i < sv.size(); ++i)
+                    {
+                        const char ch = sv.at(i);
+                        if (ch < '0' || ch > '9')
+                            return false;
+                        acc = acc * 10 + (ch - '0');
+                    }
+                    out = acc;
+                    return !sv.isEmpty();
+                };
+                int year = 0, month = 0, day = 0;
+                if (!parseDigits(text.sliced(0, 4), year) ||
+                    !parseDigits(text.sliced(5, 2), month) ||
+                    !parseDigits(text.sliced(8, 2), day))
+                {
+                    return {};
+                }
+                return Date(year, month, day);
             }
             case TextDate: return fromString(text, "ddd MMM d yyyy");
             case RFC2822Date: return fromString(text, "dd MMM yyyy");
