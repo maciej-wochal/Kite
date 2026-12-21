@@ -911,25 +911,25 @@ void runSecurityAndComplexDslTests()
 
         const String connName = "t89_schema_conn";
         assert(SqlDatabase::addDatabase("QSQLITE", connName, Kite::DatabaseName{":memory:"}));
-        SqlDatabase db = SqlDatabase::database(connName);
-        assert(db.isOpen());
+        SqlDatabase schemaDb = SqlDatabase::database(connName);
+        assert(schemaDb.isOpen());
 
-        assert(db.exec("CREATE TABLE users_meta (id INTEGER PRIMARY KEY, username TEXT NOT NULL, score REAL)"));
-        assert(db.exec("CREATE TABLE audit_logs (log_id INTEGER PRIMARY KEY, action TEXT)"));
+        assert(schemaDb.exec("CREATE TABLE users_meta (id INTEGER PRIMARY KEY, username TEXT NOT NULL, score REAL)"));
+        assert(schemaDb.exec("CREATE TABLE audit_logs (log_id INTEGER PRIMARY KEY, action TEXT)"));
 
-        const StringList tbls = db.tables();
+        const StringList tbls = schemaDb.tables();
         assert(tbls.size() == 2);
         assert(tbls.contains("users_meta"));
         assert(tbls.contains("audit_logs"));
 
-        const SqlRecord rec = db.record("users_meta");
+        const SqlRecord rec = schemaDb.record("users_meta");
         assert(rec.count() == 3);
         assert(rec.fieldName(0) == "id");
         assert(rec.fieldName(1) == "username");
         assert(rec.fieldName(2) == "score");
-        assert(db.record("nonexistent_table_xyz").isEmpty());
+        assert(schemaDb.record("nonexistent_table_xyz").isEmpty());
 
-        SqlQuery qPos(db);
+        SqlQuery qPos(schemaDb);
         qPos.prepare("INSERT INTO users_meta (username, score) VALUES (?, ?)");
         qPos.bindValue(Variant("alice"));
         qPos.bindValue(Variant(98.5));
@@ -940,7 +940,7 @@ void runSecurityAndComplexDslTests()
         assert(qPos.numRowsAffected() == 1);
         assert(qPos.numRowsAffected() == qPos.rowsAffected());
 
-        SqlQuery qNamed(db);
+        SqlQuery qNamed(schemaDb);
         qNamed.prepare("INSERT INTO users_meta (username, score) VALUES (:user, :pts)");
         qNamed.bindValue(":user", Variant("bob"));
         qNamed.bindValue(":pts", Variant(77.0));
@@ -951,7 +951,7 @@ void runSecurityAndComplexDslTests()
         assert(qNamed.exec());
         assert(qNamed.numRowsAffected() == 1);
 
-        SqlQuery qCheck(db);
+        SqlQuery qCheck(schemaDb);
         qCheck.prepare("SELECT username FROM users_meta ORDER BY id");
         assert(qCheck.exec());
         assert(qCheck.rowCount() == 2);

@@ -273,7 +273,7 @@ int main()
 
         Kite::TcpServer tlsSrv;
         CHECK(tlsSrv.listen(HostAddress::LocalHost, 0));
-        const Kite::uint16 tlsPort = tlsSrv.serverPort();
+        const Kite::uint16 serverModePort = tlsSrv.serverPort();
 
         Kite::AtomicBool serverModeOk(false);
         auto srvThread = Kite::Thread::create(
@@ -302,7 +302,7 @@ int main()
 
         SslSocket cli;
         cli.setPeerVerifyMode(SslSocket::VerifyNone);
-        CHECK(cli.connectToHostEncrypted(HostAddress::LocalHost, tlsPort, 2000));
+        CHECK(cli.connectToHostEncrypted(HostAddress::LocalHost, serverModePort, 2000));
         CHECK(cli.mode() == SslSocket::SslClientMode);
         CHECK(cli.read(0, 0).isEmpty());
         CHECK(cli.readLine(6, 1000).toString() == "012345");
