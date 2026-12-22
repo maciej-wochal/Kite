@@ -105,6 +105,7 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
     const String wsUpstream = format("http://127.0.0.1:{}", wsBackend.serverPort());
 
     AtomicBool stopBackendWorker{false};
+    Mutex serverConnMutex;
     std::shared_ptr<WebSocket> serverConn;
     auto backendWorker = Thread::create([&](Thread&)
     {
@@ -112,13 +113,15 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
         {
             if (wsBackend.hasPendingConnections())
             {
-                serverConn = wsBackend.nextPendingConnection();
-                if (serverConn)
+                auto conn = wsBackend.nextPendingConnection();
+                if (conn)
                 {
-                    serverConn->onTextMessageReceived = [raw = serverConn.get()](const String& msg)
+                    conn->onTextMessageReceived = [raw = conn.get()](const String& msg)
                     {
                         raw->sendTextMessage(String("answer:") + msg);
                     };
+                    MutexLocker lock(serverConnMutex);
+                    serverConn = std::move(conn);
                 }
             }
             Thread::msleep(10);
@@ -157,8 +160,15 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
     };
 
     CHECK(wsClient.open(Url{format("ws://127.0.0.1:{}/ws/signaling", edgePort)}, 3000));
-    for (int i = 0; i < 50 && !serverConn; ++i)
+    for (int i = 0; i < 50; ++i)
+    {
+        {
+            MutexLocker lock(serverConnMutex);
+            if (serverConn)
+                break;
+        }
         Thread::msleep(5);
+    }
     Thread::msleep(15);
     CHECK(wsClient.sendTextMessage("v=0\r\no=webrtc-offer"));
 
@@ -175,8 +185,12 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
     wsClient.close();
     stopBackendWorker.store(true);
     backendWorker->wait();
-    if (serverConn)
-        serverConn->close();
+    {
+        MutexLocker lock(serverConnMutex);
+        if (serverConn)
+            serverConn->close();
+    }
+    proxy.stop();
     edge.stop();
     wsBackend.close();
 

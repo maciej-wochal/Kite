@@ -1972,12 +1972,19 @@ namespace Kite
             {
                 watcher.clear();
                 Thread::Ptr toJoin;
+                List<Thread::Ptr> retiredToJoin;
                 {
                     MutexLocker lock(debounceMutex);
                     toJoin = std::move(debounceThread);
+                    retiredToJoin = std::move(retiredDebounceThreads);
                 }
                 if (toJoin)
                     toJoin->wait();
+                for (auto& t : retiredToJoin)
+                {
+                    if (t)
+                        t->wait();
+                }
                 return;
             }
             watcher.setPollInterval(50);
@@ -2408,6 +2415,12 @@ namespace Kite
         {
             enableAutoReload(false);
             enableSignalReload(false);
+            proxy.stop();
+            for (auto& vh : vhostRuntimes)
+            {
+                if (vh)
+                    vh->proxy.stop();
+            }
             server.stop();
         }
 
@@ -3557,9 +3570,7 @@ namespace Kite
                 MutexLocker lock(watchTargetsMutex);
                 watchedTargetFiles = std::move(targetFiles);
             }
-            watcher.clear();
-            if (!watchPaths.isEmpty())
-                watcher.addPaths(watchPaths);
+            watcher.replacePaths(watchPaths);
         }
 
         bool isWatchedTarget(StringView changedPath) const
@@ -3572,34 +3583,30 @@ namespace Kite
         void scheduleDebouncedReload()
         {
             debounceGeneration.fetch_add(1);
-            Thread::Ptr staleThread;
-            {
-                MutexLocker lock(debounceMutex);
-                if (debounceWorkerRunning.load() || !autoReloadEnabled.load())
-                    return;
-                staleThread = std::move(debounceThread);
-                debounceWorkerRunning.store(true);
-                debounceThread = Thread::create([this](Thread&) {
-                    while (autoReloadEnabled.load())
+            MutexLocker lock(debounceMutex);
+            if (debounceWorkerRunning.load() || !autoReloadEnabled.load())
+                return;
+            if (debounceThread)
+                retiredDebounceThreads.append(std::move(debounceThread));
+            debounceWorkerRunning.store(true);
+            debounceThread = Thread::create([this](Thread&) {
+                while (autoReloadEnabled.load())
+                {
+                    const uint64 gen = debounceGeneration.load();
+                    const int delayMs = autoReloadDebounceMs.load();
+                    Thread::msleep(static_cast<unsigned long>(delayMs));
+                    if (!autoReloadEnabled.load())
+                        break;
+                    if (debounceGeneration.load() == gen)
                     {
-                        const uint64 gen = debounceGeneration.load();
-                        const int delayMs = autoReloadDebounceMs.load();
-                        Thread::msleep(static_cast<unsigned long>(delayMs));
-                        if (!autoReloadEnabled.load())
-                            break;
+                        reload();
                         if (debounceGeneration.load() == gen)
-                        {
-                            reload();
-                            if (debounceGeneration.load() == gen)
-                                break;
-                        }
+                            break;
                     }
-                    debounceWorkerRunning.store(false);
-                });
-                debounceThread->start();
-            }
-            if (staleThread)
-                staleThread->wait();
+                }
+                debounceWorkerRunning.store(false);
+            });
+            debounceThread->start();
         }
 
         WebServerConfig activeConfig;
@@ -3621,6 +3628,7 @@ namespace Kite
         AtomicUInt64 debounceGeneration{0};
         AtomicBool debounceWorkerRunning{false};
         Thread::Ptr debounceThread;
+        List<Thread::Ptr> retiredDebounceThreads;
         AtomicUInt64 successfulReloads{0};
         Mutex accessLoggersMutex;
         List<std::weak_ptr<WebServerAccessLogger>> activeAccessLoggers;

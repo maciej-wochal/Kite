@@ -598,6 +598,11 @@ namespace Kite
         HttpProxy() = default;
         ~HttpProxy()
         {
+            stop();
+        }
+
+        void stop()
+        {
             shutdownFlag.store(true);
             upstreamPool.clear();
             tunnelMux.stop();

@@ -127,6 +127,7 @@ static int testMultiplexedTunnelsOnSingleWorkerThread()
 
     stopBackend.store(true);
     backendLoop->wait();
+    proxy.stop();
     edge.stop();
     backend.close();
     return 0;
