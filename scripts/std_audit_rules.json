@@ -1,10 +1,11 @@
 {
   "scan_paths": [
     "include/Kite",
+    "src",
     "tests",
     "examples"
   ],
-  "extensions": [".h", ".hpp", ".cpp", ".cc"],
+  "extensions": [".h", ".hpp", ".ipp", ".cpp", ".cc"],
   "allow_wstring_in_win32_blocks": true,
   "forbidden_symbols": {
     "std::int8_t": "Kite::int8",
@@ -281,6 +282,25 @@
       "::fopen"
     ],
     "tests/StdParityTests.cpp": [
+      "std::array",
+      "std::chrono::system_clock",
+      "std::filesystem",
+      "std::hash",
+      "std::int64_t",
+      "std::map",
+      "std::pair",
+      "std::set",
+      "std::size_t",
+      "std::span",
+      "std::string",
+      "std::string_view",
+      "std::uint8_t",
+      "std::unordered_map",
+      "std::unordered_set",
+      "std::variant",
+      "std::vector"
+    ],
+    "tests/StdParityExtendedTests.cpp": [
       "std::array",
       "std::chrono::system_clock",
       "std::filesystem",

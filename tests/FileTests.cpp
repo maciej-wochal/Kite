@@ -832,5 +832,42 @@ int main()
         File::remove(logPath);
     }
 
+    // Zero-copy View parity across File, String, StringList, ByteArray, SecureByteArray
+    {
+        const String manifestPath = "kite_view_manifest.tmp";
+        const String targetPath = "kite_view_target.tmp";
+        CHECK(File::writeText(targetPath, "payload"));
+        CHECK(File::writeText(manifestPath, targetPath + "\nmissing_view_file.tmp\n"));
+
+        int existingCount = 0;
+        for (StringView line : File::lineViews(manifestPath))
+        {
+            if (File::exists(line))
+            {
+                ++existingCount;
+                CHECK(String("Found: %1").arg(line) == "Found: kite_view_target.tmp");
+            }
+        }
+        CHECK(existingCount == 1);
+
+        const StringList items{"alpha", "beta", "alpha"};
+        CHECK(items.count(StringView("alpha")) == 2);
+
+        ByteArray buf("foo-bar-foo");
+        buf.replace(ByteArrayView("foo"), ByteArrayView("baz"));
+        CHECK(buf == "baz-bar-baz");
+        buf.remove(ByteArrayView("-bar"));
+        CHECK(buf == "baz-baz");
+
+        ByteArrayList parts{ByteArray("a"), ByteArray("b"), ByteArray("c")};
+        CHECK(parts.join(ByteArrayView("::")) == "a::b::c");
+
+        SecureByteArray sec(ByteArrayView("secret-token"));
+        CHECK(sec.size() == 12);
+
+        CHECK(File::remove(targetPath.view()));
+        CHECK(File::remove(manifestPath.view()));
+    }
+
     return 0;
 }

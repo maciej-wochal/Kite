@@ -65,6 +65,11 @@ jobs:
       - name: Build
         run: cmake --build build -j
 
+      - name: Verify documentation C++ snippets
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: python3 scripts/check_docs_snippets.py
+
       - name: Run CTest
         run: ctest --test-dir build --output-on-failure
 
@@ -137,6 +142,49 @@ jobs:
 
       - name: Run CTest
         run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
+
+  windows-full:
+    name: Windows Full (MSVC + vcpkg / Release)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-x64-windows-openssl-zlib-libarchive-sqlite3
+
+      - name: Configure CMake (vcpkg manifest features)
+        run: |
+          $vcpkgRoot = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } elseif (Test-Path "C:\vcpkg") { "C:\vcpkg" } else { Split-Path (Get-Command vcpkg).Source }
+          cmake -S . -B build-full `
+            -DCMAKE_TOOLCHAIN_FILE="$vcpkgRoot/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DVCPKG_MANIFEST_FEATURES="ssl;zlib;archive;sqlite" `
+            -DKITE_BUILD_TESTS=ON `
+            -DKITE_BUILD_EXAMPLES=ON `
+            -DKITE_STRICT_WARNINGS=ON `
+            -DKITE_ENABLE_SSL=ON `
+            -DKITE_ENABLE_ZLIB=ON `
+            -DKITE_ENABLE_LIBARCHIVE=ON `
+            -DKITE_ENABLE_SQLITE=ON `
+            -DKITE_ENABLE_MYSQL=OFF `
+            -DKITE_ENABLE_POSTGRES=OFF
+
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force -Path build-full\Release | Out-Null
+          Copy-Item -Force build-full\vcpkg_installed\x64-windows\bin\*.dll build-full\Release\
+          $env:PATH = "$PWD\build-full\vcpkg_installed\x64-windows\bin;$env:PATH"
+          cmake --build build-full --config Release --parallel
+
+      - name: Run CTest
+        run: |
+          $env:PATH = "$PWD\build-full\vcpkg_installed\x64-windows\bin;$env:PATH"
+          ctest --test-dir build-full -C Release --output-on-failure
+
   coverage:
     name: Code Coverage
     runs-on: ubuntu-24.04

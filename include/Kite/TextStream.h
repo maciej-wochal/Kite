@@ -761,6 +761,18 @@ namespace Kite
                 );
             }
 
+            auto first(sizetype maxCount) &&
+                requires AsView
+            {
+                return std::move(*this).limit(maxCount);
+            }
+
+            auto first(sizetype maxCount) const&
+                requires AsView && (!Owning)
+            {
+                return limit(maxCount);
+            }
+
             template <typename WhilePred>
                 requires std::predicate<WhilePred, StringView> && AsView
             auto takeWhile(WhilePred whilePred) &&

@@ -213,7 +213,7 @@ namespace Kite
 
         template <typename FuncPtr>
         requires std::is_pointer_v<FuncPtr> && std::is_function_v<std::remove_pointer_t<FuncPtr>>
-        bool bind(FuncPtr& outFunc, const String& symbol)
+        bool bind(FuncPtr& outFunc, StringView symbol)
         {
             outFunc = reinterpret_cast<FuncPtr>(resolve(symbol));
             return outFunc != nullptr;
@@ -224,7 +224,7 @@ namespace Kite
             return resolve(symbol) != nullptr;
         }
 
-        bool hasSymbol(const String& symbol)
+        bool hasSymbol(StringView symbol)
         {
             return resolve(symbol) != nullptr;
         }
@@ -418,6 +418,8 @@ namespace Kite
             const bool hasDirSep = (wpath.find(L'/') != std::wstring::npos || wpath.find(L'\\') != std::wstring::npos);
             const DWORD flags = hasDirSep ? LOAD_WITH_ALTERED_SEARCH_PATH : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
             HMODULE mod = ::LoadLibraryExW(wpath.c_str(), nullptr, flags);
+            if (!mod && !hasDirSep)
+                mod = ::LoadLibraryW(wpath.c_str());
             if (!mod)
             {
                 outError = formatWin32Error(::GetLastError());

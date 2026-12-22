@@ -156,8 +156,10 @@ namespace
         CHECK(throwsException([] { return Variant(static_cast<int64>(128)).get<int8>(); }));
         CHECK(throwsException([] { return Variant(static_cast<int64>(-129)).get<int8>(); }));
         CHECK(throwsException([] { return Variant(static_cast<uint64>(256)).get<uint8>(); }));
-        CHECK(throwsException([] { return Variant(1e50).get<float>(); }));
-        CHECK(throwsException([] { return Variant(-1e50).get<float>(); }));
+        volatile double tooBigFloat = 1e50;
+        volatile double tooSmallFloat = -1e50;
+        CHECK(throwsException([&] { return Variant(static_cast<double>(tooBigFloat)).get<float>(); }));
+        CHECK(throwsException([&] { return Variant(static_cast<double>(tooSmallFloat)).get<float>(); }));
         CHECK(throwsException([] { return Variant(-1).get<unsigned int>(); }));
         CHECK(throwsException([] { return Variant().get<int>(); }));
         CHECK(throwsException([] { return Variant("txt").get<double>(); }));

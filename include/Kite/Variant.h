@@ -226,12 +226,21 @@ namespace Kite
             else if constexpr (std::is_floating_point_v<Value>)
             {
                 const double value = std::get<double>(data);
+                if constexpr (std::is_same_v<Value, double>)
+                    return value;
 
-                if (value < -static_cast<double>(std::numeric_limits<Value>::max()) ||
+                if (value < static_cast<double>(std::numeric_limits<Value>::lowest()) ||
                     value > static_cast<double>(std::numeric_limits<Value>::max()))
                     throw std::out_of_range("Variant value is outside the target type range");
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4756)
+#endif
                 return static_cast<Value>(value);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
             }
             else if constexpr (std::is_same_v<Value, String>)
                 return std::get<String>(data);

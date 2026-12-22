@@ -1688,7 +1688,7 @@ namespace Kite
             return ByteArray(toJson(format));
         }
 
-        static JsonDocument fromFile(const String& path, JsonParseError* error = nullptr)
+        static JsonDocument fromFile(StringView path, JsonParseError* error = nullptr)
         {
             bool ok = false;
             const String content = File::readText(path, &ok);
@@ -1704,7 +1704,7 @@ namespace Kite
             return fromJson(content, error);
         }
 
-        bool toFile(const String& path, JsonFormat format = Indented) const
+        bool toFile(StringView path, JsonFormat format = Indented) const
         {
             return File::writeText(path, toJson(format));
         }

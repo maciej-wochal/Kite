@@ -40,7 +40,7 @@ Writing high-performance C++ shouldn't mean drowning in 20 lines of boilerplate 
 ```cpp
 #include <Kite/Kite.h>
 
-int main()
+int main(int argc, char* argv[])
 {
     // 1. Reverse-read large logs in 16 KB chunks and stop on mismatch
     StringList recentLogs = File::lineViews("app.log")
@@ -61,20 +61,21 @@ int main()
         .totalSize();
     auto copied = Dir("include").walk({"*.h"}, Dir::Files)
         .where(Item.size() > 10 * KB)
-        .copyTo("dist/include/", Overwrite{true}, CancelToken(5_s));
+        .copyTo("dist/include/", Overwrite{true}, CancelToken(Timeout{5000}));
     auto cleaned = Dir("build/").walk()
         .where(Item.isFile() and Item.name().endsWith(".tmp"))
         .removeAll();
     println("Headers: {} B, copied: {}, cleaned: {}",
             headerBytes, copied.count, cleaned.count);
 
-    // 4. Streaming log filtering to disk without loading file into RAM
-    File::lines("app.log")
-        .where(Item.contains("[ERROR]"))
-        .writeTo("errors_only.log");
+    // 4. Streaming log filtering without intermediate StringList allocations
+    File::writeText("errors_only.log",
+        File::lineViews("app.log")
+            .where(Item.contains("[ERROR]"))
+            .join("\n"));
 
     // 5. Declarative actions on ThreadGroup and custom user structs
-    ThreadGroup workers;
+    ThreadGroup<> workers;
     bool anyActive = workers.any(Item.isRunning());
     workers.stopWhere(Item.name().startsWith("Sync"));
 
@@ -172,13 +173,12 @@ Generate zero-overhead, strongly typed C++20 structs and SQL tables at build tim
 #include "ClusterSchema.h"
 #include "SensorsCsvSchema.h"
 #include "ServiceSettingsSchema.h"
-using namespace Kite::Literals;
 
 int main()
 {
     // 1. Versioned migrations & type-safe SQL DSL -> generated structs
     SqlDatabase::addDatabase(
-        "QSQLITE", "telemetry", DatabaseName{"app.db"}, Timeout{5_s}
+        "QSQLITE", "telemetry", DatabaseName{"app.db"}, Timeout{5000}
     );
     // Applies pending 001_*.sql -> 002_*.sql inside atomic transactions
     Db::Telemetry::migrate();
@@ -220,12 +220,11 @@ int main()
 
 ```cpp
 #include <Kite/Kite.h>
-using namespace Kite::Literals;
 
 int computeAnswer()
 {
     println("[worker 1] computing...");
-    Thread::sleep(80_ms);
+    Thread::msleep(80);
     println("[worker 1] done");
     return 42;
 }
@@ -233,7 +232,7 @@ int computeAnswer()
 String fetchDeviceName()
 {
     println("[worker 2] querying device...");
-    Thread::sleep(30_ms);
+    Thread::msleep(30);
     println("[worker 2] done");
     return "PLC-01";
 }
@@ -242,7 +241,7 @@ void produceReadings(Channel<int> ch)
 {
     for (int v : {10, 20})
     {
-        Thread::sleep(30_ms);
+        Thread::msleep(30);
         println("[producer] sending {}", v);
         ch.send(v);
     }
@@ -252,7 +251,7 @@ void produceReadings(Channel<int> ch)
 
 void cancelAfterDelay(CancelToken token)
 {
-    Thread::sleep(50_ms);
+    Thread::msleep(50);
     println("[watchdog] requesting cancel");
     token.cancel();
 }
@@ -280,7 +279,7 @@ int main()
     println("[main] manual canceled={}, isCanceled={}",
             proc.canceled, token.isCanceled());
 
-    CancelToken deadline(100_ms);
+    CancelToken deadline(Timeout{100});
     ProcessResult timed = Run("sleep", Args{"10"}, deadline);
     println("[main] deadline canceled={}, isExpired={}",
             timed.canceled, deadline.isExpired());
@@ -318,26 +317,34 @@ HttpResponse handleStatus(const HttpRequest& req)
 
 int main()
 {
-    using namespace Kite::Literals;
-
     HttpServer server;
     server.get("/api/status", handleStatus);
     server.listen(HostAddress::Any, 8080);
 
-    auto reply = Get(Url{"http://localhost:8080/api/status"}, Timeout{2_s});
+    auto reply = Get(Url{"http://localhost:8080/api/status"}, Timeout{2000});
     if (reply.ok())
-        println("Response: {}", reply.text());
+        println("Response: {}", reply.text);
 
     server.stop();
     return 0;
 }
 ```
 
+> Building a full production edge server with virtual hosts, TLS SNI, upstream load balancing, rate limiting, Basic/JWT auth, and live config hot-reload alongside zero-overhead C++ routes? See **[`WebServer` (`docs/WEB_SERVER.md`)](docs/WEB_SERVER.md)**:
+> ```cpp
+> CoreApplication app(argc, argv);
+> WebServer web;
+> web.enableAutoReload(true); // Watches server.conf, includes & TLS certs on disk
+> web.get("/api/health", [](const HttpRequest&) { return HttpResponse::json(R"({"status":"ok"})"); });
+> web.setFallbackHandler([](const HttpRequest& req) { return HttpResponse::ok("Dynamic: " + req.path()); });
+> if (web.loadFromFile("server.conf") && web.listen(HostAddress::Any, 8080))
+>     app.exec();
+> ```
+
 ### 5. Shared Memory & Process Semaphore (SharedMemory + SystemSemaphore)
 
 ```cpp
-#include <Kite/Core.h>
-using namespace Kite::Literals;
+#include <Kite/Kite.h>
 
 struct Telemetry
 {
@@ -350,20 +357,20 @@ int main()
     // Single-instance lock (released by OS kernel even on SIGKILL)
     SystemSemaphore instanceLock("telemetry_daemon");
     auto guard = instanceLock.tryLock();
-    if (!guard)
+    if (not guard)
     {
         kWarning() << "Daemon is already running!";
         return 0;
     }
 
     SharedMemory shm("telemetry_bus");
-    if (shm.create(4_MiB))
+    if (shm.create(4 * MiB))
     {
         shm.write(Telemetry{101, 23.7}, "Sensors");
         shm.write(ByteArray("ONLINE"), "Status");
 
         Telemetry tel;
-        if (shm.read(tel, "Sensors", Timeout{1_s}, MaxAge{5000}))
+        if (shm.read(tel, "Sensors", Timeout{1000}, MaxAge{5000}))
             kInfo() << "Telemetry #" << tel.seq << "temp:" << tel.temp;
     }
     return 0;
@@ -394,11 +401,11 @@ int main()
     int port = cluster.atPath("nodes[0].net.port").toInt(); // 502
 
     // Symmetric AES-256-GCM encryption & Ed25519 digital signatures
-    SecureByteArray key = RandomGenerator::systemBytes(32);
-    ByteArray encrypted = Cipher::encryptAes256Gcm(
-        jsonText.toByteArrayView(), key
+    SecureByteArray key = Cipher::generateSecureKey();
+    ByteArray encrypted = Cipher::encrypt(
+        jsonText.toByteArrayView(), key, Cipher::Aes256Gcm
     );
-    ByteArray decrypted = Cipher::decryptAes256Gcm(encrypted, key);
+    ByteArray decrypted = Cipher::decrypt(encrypted, key, Cipher::Aes256Gcm);
 
     PrivateKey signKey = PrivateKey::generateEd25519();
     ByteArray signature = signKey.signMessage(decrypted);
@@ -419,7 +426,7 @@ int main()
     // Lazy archive inspection & selective extraction with logging
     ArchiveResult res = Archive::fromFile("backup.tar.gz").entryViews()
         .where(Item.isFile() and Item.name().endsWith(".txt")
-               and Item.size() < 1_MiB)
+               and Item.size() < 1 * MiB)
         .log("[{}/{}] Extracting: {} ({} B)",
              Item.index + 1, Item.total, Item.path(), Item.size())
         .extractTo("restored_txt/");
@@ -443,8 +450,8 @@ int main()
 
     kInfo() << "Starting in:" << Application::applicationDirPath();
 
-    // One-liner UTF-8 line & text file helpers
-    File::writeLine("note.txt", "Quick text write");
+    // One-liner UTF-8 text & line file helpers
+    File::writeText("note.txt", "Quick text write\n");
     String text = File::readText("note.txt");
 
     // Stream-based I/O (RAII file, process, socket & line loops)
@@ -522,6 +529,7 @@ target_link_libraries(my_app PRIVATE Kite::Kite)
 
 #### Available CMake Options
 
+* `KITE_BUILD_COMPILED` (`OFF`) — Compiles heavy modules (`Compression`, `Archive`, `Sql`, `SslSocket`, `Crypto`) into static libraries (`KITE_COMPILED_LIB`), speeding up rebuilds and keeping third-party headers (`OpenSSL`, `zlib`, `libarchive`, SQL drivers) isolated from consumer code.
 * `KITE_ENABLE_SSL` (`ON`) — Enables OpenSSL (`SslSocket`, HTTPS in `HttpServer`, TLS in `SmtpClient`, `Crypto`).
 * `KITE_ENABLE_ZLIB` (`ON`) — Enables `ZLIB::ZLIB` acceleration for `Compression` and `Archive`.
 * `KITE_ENABLE_LIBARCHIVE` (`ON`) — Enables `LibArchive::LibArchive` support in `Archive` (RAR/RAR5, 7z, ZIP64, TAR.XZ, TAR.BZ2, ISO, CAB).
@@ -550,6 +558,7 @@ cmake -S . -B build \
 ```qmake
 include(path/to/Kite/Kite.pri)
 
+CONFIG += kite_compiled   # Compile heavy modules as separate translation units (defines KITE_COMPILED_LIB)
 CONFIG += kite_ssl        # OpenSSL (-lssl -lcrypto)
 CONFIG += kite_zlib       # zlib (-lz)
 CONFIG += kite_libarchive # libarchive (-larchive)
@@ -560,6 +569,21 @@ CONFIG += kite_postgres   # PostgreSQL driver (runtime dlopen)
 CONFIG += kite_static_sql # Static SQL client linking
 CONFIG += kite_opencv     # Optional <Kite/OpenCV.h> helpers
 ```
+
+---
+
+## Documentation & Guides
+
+| Guide | Topics Covered |
+| :--- | :--- |
+| **[`docs/WEB_SERVER.md`](docs/WEB_SERVER.md)** | `WebServer` production HTTP/HTTPS edge server & reverse proxy: hybrid in-memory C++ routes + `server.conf`, programmatic `loadConfig(WebServerConfig)`, TLS SNI, `upstream` pools, `map`, rate limiting, Basic/JWT auth, live reload, and complete directive reference. |
+| **[`docs/HTTP_PROXY_AND_SECURITY.md`](docs/HTTP_PROXY_AND_SECURITY.md)** | Programmatic `HttpProxy` (`UpstreamGroup` load balancing, keep-alive pools, WebSocket tunneling), CIDR `AccessControlList`, `LeakyBucketRateLimiter`, `HtpasswdVerifier`, `JwtSigner`/`JwtVerifier` (`HS256`/`RS256`/`ES256`), and `OAuth2Client` PKCE + SMTP `XOAUTH2`. |
+| **[`docs/CONCURRENCY_AND_SERVICES.md`](docs/CONCURRENCY_AND_SERVICES.md)** | Elastic `ThreadPool`, `Async`/`Future<T>`/`.then()`/`whenAll()`, bounded `Channel<T>`, declarative `ThreadGroup`, cooperative `CancelToken`, cross-platform `Service` (Windows SCM / `systemd` / `launchd`), and `Scheduler` + `CronExpression`. |
+| **[`docs/IPC_AND_REALTIME.md`](docs/IPC_AND_REALTIME.md)** | Multi-channel `SharedMemory` (`SkipUnmodified`, `MaxAge`, `readAny`), `SystemSemaphore`, `LocalSocket`/`LocalServer` (Unix domain sockets / Named Pipes), RFC 6455 `WebSocket`/`WebSocketServer`, and `MqttClient`. |
+| **[`docs/SERIALIZATION_AND_SCHEMAS.md`](docs/SERIALIZATION_AND_SCHEMAS.md)** | `JsonDocument`, `XmlDocument` & SOAP/WS-Security, `CsvDocument`, multi-format `Settings`, zero-copy `Archive` (`Pack`/`Unpack`/`entryViews`), and CMake build-time C++20 schema generators (`kite_*_gen`). |
+| **[`docs/SQL_MULTI_DB.md`](docs/SQL_MULTI_DB.md)** | Single & multi-database connection pooling (`SqlDatabase`, `SqlPool`), RAII `SqlTransaction`, typed C++20 query DSL (`SqlTableBase`), schema migrations, and `kite_sql_gen`. |
+| **[`docs/DATA_TYPES.md`](docs/DATA_TYPES.md)** | Native Kite types (`String`, `StringView`, `ByteArray`, `List`, `Map`, `Span`, `sizetype`, `int64`), C++20 interop, and API conventions. |
+| **[`docs/QT_MIGRATION.md`](docs/QT_MIGRATION.md)** | Side-by-side Qt 6 $\rightarrow$ Kite class & method migration cheat sheet. |
 
 ---
 
@@ -607,12 +631,14 @@ CONFIG += kite_opencv     # Optional <Kite/OpenCV.h> helpers
 | `Kite/Network.h` | `Kite.h` | `TcpSocket`, `TcpServer`, `UdpSocket`, `SslSocket` | IPv4/IPv6 sockets and OpenSSL TLS sockets with `CancelToken` support. |
 | `Kite/HttpClient.h` | `Kite.h` | `HttpClient`, `HttpSession`, `Get`, `Post`, `Put`, `Patch`, `Delete` | Declarative HTTP/HTTPS client with connection pooling, multipart uploads, cookies, retries, and progress callbacks. |
 | `Kite/HttpServer.h` | `Kite.h` | `HttpServer`, `HttpRequest`, `HttpResponse` | Multi-threaded HTTP/HTTPS server with path parameters, body size limits, and per-route timeouts. |
+| `Kite/HttpProxy.h` / `HttpSecurity.h` | `Kite.h` | `HttpProxy`, `UpstreamGroup`, `AccessControlList`, `LeakyBucketRateLimiter`, `HtpasswdVerifier`, `JwtVerifier` | Reverse proxy with upstream health checks, CIDR ACLs, leaky-bucket rate limiting, Basic/JWT auth, and `X-Forwarded-*` headers. |
+| `Kite/WebServer.h` | `Kite.h` | `WebServer`, `WebServerConfig`, `WebServerVirtualHost` | Production HTTP/HTTPS web server & reverse proxy combining in-memory C++ routes with declarative config (`loadFromFile` / `loadConfig`), TLS SNI, `upstream` pools, auth, and live hot-reload ([guide](docs/WEB_SERVER.md)). |
 | `Kite/WebSocket.h` | `Kite.h` | `WebSocket`, `WebSocketServer`, `MqttClient` | RFC 6455 WebSocket client/server and MQTT 3.1.1 client with auto-reconnect and topic wildcards. |
 | `Kite/SmtpClient.h` | `Kite.h` | `SmtpClient`, `SendMail`, `MailMessage` | SMTP client with STARTTLS / SMTPS, PLAIN/LOGIN authentication, HTML bodies, and attachments. |
-| `Kite/Crypto.h` | `Kite.h` | `Hash`, `Cipher`, `PublicKey`, `PrivateKey` | OpenSSL cryptography (`SHA-256/512`, `HMAC`, `AES-256-GCM`, `ChaCha20-Poly1305`, `PBKDF2`, `RSA-OAEP/PSS`). |
+| `Kite/Crypto.h` | `Kite.h` | `Hash`, `Cipher`, `PublicKey`, `PrivateKey` | OpenSSL cryptography (`SHA-256/512`, `HMAC`, `AES-256-GCM`, `ChaCha20-Poly1305`, `PBKDF2`, `RSA-OAEP/PSS`, Ed25519, X25519) ([guide](docs/CRYPTO_AND_TLS.md)). |
 | `Kite/SerialPort.h` | `Kite.h` | `SerialPort`, `SerialPortInfo`, `OpenSerial` | Cross-platform RS-232 / USB-UART serial communication (`termios` / Win32 `DCB`). |
-| `Kite/Sql.h` | `Kite.h` | `SqlDatabase`, `SqlQuery`, `SqlTransaction`, `SqlTableBase` | Multi-database connection pool (SQLite, MySQL, PostgreSQL), schema migrations, typed C++20 DSL, and `kite_sql_gen`. |
-| `Kite/OpenCV.h` | *Optional standalone* | `writeMat`, `readMat`, `readAnyMat`, `toSpan`, `toSpan2D`, `toByteArrayView`, `toByteArray`, `matFromBuffer`, `matFromSpan2D` | Opt-in zero-copy `cv::Mat` $\leftrightarrow$ `Span`/`Span2D`/`ByteArray` views and multi-channel `SharedMemory` frame IPC (never pulled in by `Kite.h` or `Core.h`). |
+| `Kite/Sql.h` | `Kite.h` | `SqlDatabase`, `SqlQuery`, `SqlTransaction`, `SqlTableBase` | Multi-database connection pool (SQLite, MySQL, PostgreSQL), schema migrations, typed C++20 DSL, and `kite_sql_gen` ([guide](docs/SQL_MULTI_DB.md)). |
+| `Kite/OpenCV.h` | *Optional standalone* | `writeMat`, `readMat`, `readAnyMat`, `toSpan`, `toSpan2D`, `toByteArrayView`, `toByteArray`, `matFromBuffer`, `matFromSpan2D` | Opt-in zero-copy `cv::Mat` $\leftrightarrow$ `Span`/`Span2D`/`ByteArray` views and multi-channel `SharedMemory` frame IPC (never pulled in by `Kite.h` or `Core.h`) ([guide](docs/OPENCV_AND_VISION.md)). |
 
 ---
 

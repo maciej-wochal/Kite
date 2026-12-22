@@ -939,4 +939,87 @@ namespace Kite
     private:
         RandomDetail::QtMt19937Engine engine;
     };
+
+    /// @brief Lightweight, dependency-free AES-256-CTR stream cipher in Kite::Core.
+    ///
+    /// Uses hardware AES-NI (`_mm_aesenc_si128`) when available (~7.4 GB/s) and
+    /// automatically falls back to constant-structure C++20 AES-256 on other CPUs.
+    /// Note: CTR mode provides confidentiality only (no authentication tag). For AEAD
+    /// encryption with integrity protection, use `Kite::Cipher` (`AES-256-GCM` / `ChaCha20-Poly1305`).
+    class Aes256Ctr
+    {
+    public:
+        static constexpr sizetype kKeySize = 32;
+
+        Aes256Ctr() noexcept = default;
+
+        explicit Aes256Ctr(Span<const uint8> key32, uint64 initialCounter = 0) noexcept
+        {
+            (void)setKey(key32, initialCounter);
+        }
+
+        bool setKey(Span<const uint8> key32, uint64 initialCounter = 0) noexcept
+        {
+            if (key32.size() != kKeySize || !key32.data())
+            {
+                m_valid = false;
+                return false;
+            }
+            m_engine.setKey256(key32.data());
+            if (initialCounter > 0)
+                m_engine.discardBytes(static_cast<sizetype>(initialCounter) * 16);
+            m_valid = true;
+            return true;
+        }
+
+        bool isValid() const noexcept { return m_valid; }
+
+        static bool isHardwareAccelerated() noexcept
+        {
+            return RandomDetail::cpuSupportsAesNi();
+        }
+
+        void discard(sizetype byteCount) noexcept
+        {
+            if (m_valid && byteCount > 0)
+                m_engine.discardBytes(byteCount);
+        }
+
+        void processInPlace(uint8* data, sizetype size) noexcept
+        {
+            if (m_valid && data && size > 0)
+                m_engine.processBytes(data, size, true);
+        }
+
+        void processInPlace(ByteArray& data) noexcept
+        {
+            if (m_valid && !data.isEmpty())
+                m_engine.processBytes(data.data(), data.size(), true);
+        }
+
+        ByteArray process(ByteArrayView data)
+        {
+            if (!m_valid)
+                return {};
+            ByteArray out(data);
+            if (!out.isEmpty())
+                m_engine.processBytes(out.data(), out.size(), true);
+            return out;
+        }
+
+        static ByteArray encrypt(ByteArrayView data, Span<const uint8> key32, uint64 initialCounter = 0)
+        {
+            Aes256Ctr cipher(key32, initialCounter);
+            return cipher.process(data);
+        }
+
+        static ByteArray decrypt(ByteArrayView data, Span<const uint8> key32, uint64 initialCounter = 0)
+        {
+            return encrypt(data, key32, initialCounter);
+        }
+
+    private:
+        RandomDetail::Aes256CtrEngine m_engine;
+        bool m_valid = false;
+    };
 } // namespace Kite

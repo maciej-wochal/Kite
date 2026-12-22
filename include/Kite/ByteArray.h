@@ -683,6 +683,16 @@ namespace Kite
             return result;
         }
 
+        ByteArray first(std::size_t count) const
+        {
+            return left(count);
+        }
+
+        ByteArray last(std::size_t count) const
+        {
+            return right(count);
+        }
+
         ByteArray mid(std::size_t pos, std::size_t count = npos) const
         {
             if (pos >= m_data.size())
@@ -730,10 +740,19 @@ namespace Kite
             return npos;
         }
 
+        std::size_t indexOf(const char* pattern, std::size_t from = 0) const
+        {
+            return indexOf(std::string_view(pattern ? pattern : ""), from);
+        }
+
         std::size_t indexOf(std::string_view pattern, std::size_t from = 0) const
         {
             return indexOf(ByteArray(pattern), from);
         }
+
+        std::size_t indexOf(ByteArrayView pattern, std::size_t from = 0) const noexcept;
+
+        std::size_t indexOf(StringView pattern, std::size_t from = 0) const noexcept;
 
         bool startsWith(value_type byte) const noexcept
         {
@@ -747,6 +766,11 @@ namespace Kite
             return std::equal(prefix.m_data.begin(), prefix.m_data.end(), m_data.begin());
         }
 
+        bool startsWith(const char* prefix) const noexcept
+        {
+            return startsWith(std::string_view(prefix ? prefix : ""));
+        }
+
         bool startsWith(std::string_view prefix) const noexcept
         {
             if (prefix.size() > m_data.size())
@@ -754,6 +778,10 @@ namespace Kite
             const auto* p = reinterpret_cast<const value_type*>(prefix.data());
             return std::equal(p, p + prefix.size(), m_data.begin());
         }
+
+        bool startsWith(ByteArrayView prefix) const noexcept;
+
+        bool startsWith(StringView prefix) const noexcept;
 
         bool endsWith(value_type byte) const noexcept
         {
@@ -767,6 +795,11 @@ namespace Kite
             return std::equal(suffix.m_data.begin(), suffix.m_data.end(), m_data.end() - suffix.size());
         }
 
+        bool endsWith(const char* suffix) const noexcept
+        {
+            return endsWith(std::string_view(suffix ? suffix : ""));
+        }
+
         bool endsWith(std::string_view suffix) const noexcept
         {
             if (suffix.size() > m_data.size())
@@ -774,6 +807,10 @@ namespace Kite
             const auto* p = reinterpret_cast<const value_type*>(suffix.data());
             return std::equal(p, p + suffix.size(), m_data.end() - suffix.size());
         }
+
+        bool endsWith(ByteArrayView suffix) const noexcept;
+
+        bool endsWith(StringView suffix) const noexcept;
 
         bool contains(value_type byte) const noexcept
         {
@@ -785,41 +822,25 @@ namespace Kite
             return indexOf(pattern) != npos;
         }
 
+        bool contains(const char* pattern) const
+        {
+            return indexOf(pattern) != npos;
+        }
+
         bool contains(std::string_view pattern) const
         {
             return indexOf(pattern) != npos;
         }
 
+        bool contains(ByteArrayView pattern) const noexcept;
+
+        bool contains(StringView pattern) const noexcept;
+
         bool matchesWildcard(ByteArrayView pattern, CaseSensitivity cs = CaseSensitive) const noexcept;
 
-        ByteArray& replace(const ByteArray& before, const ByteArray& after)
-        {
-            if (before.isEmpty())
-                return *this;
-            std::size_t pos = 0;
-            while ((pos = indexOf(before, pos)) != npos)
-            {
-                m_data.erase(m_data.begin() + pos, m_data.begin() + pos + before.size());
-                m_data.insert(m_data.begin() + pos, after.m_data.begin(), after.m_data.end());
-                pos += after.size();
-            }
-            return *this;
-        }
+        ByteArray& replace(ByteArrayView before, ByteArrayView after);
 
-        ByteArray& replace(std::string_view before, std::string_view after)
-        {
-            return replace(ByteArray(before), ByteArray(after));
-        }
-
-        ByteArray& remove(const ByteArray& pattern)
-        {
-            return replace(pattern, ByteArray{});
-        }
-
-        ByteArray& remove(std::string_view pattern)
-        {
-            return replace(ByteArray(pattern), ByteArray{});
-        }
+        ByteArray& remove(ByteArrayView pattern);
 
         String toBase64() const
         {
@@ -1070,6 +1091,21 @@ namespace Kite
             return !(*this == other);
         }
 
+        bool operator==(const char* str) const noexcept
+        {
+            if (!str)
+                return m_data.empty();
+            const std::string_view sv(str);
+            return m_data.size() == sv.size() &&
+                   (m_data.empty() || std::memcmp(m_data.data(), sv.data(), sv.size()) == 0);
+        }
+
+        bool operator==(StringView sv) const noexcept
+        {
+            return m_data.size() == sv.size() &&
+                   (m_data.empty() || std::memcmp(m_data.data(), sv.data(), sv.size()) == 0);
+        }
+
         ByteArray operator+(const ByteArray& other) const
         {
             ByteArray result(*this);
@@ -1133,9 +1169,8 @@ namespace Kite
         explicit SecureByteArray(std::string_view value) : data(value.begin(), value.end()) {}
 
         template <typename T>
-        requires std::same_as<std::remove_cvref_t<T>, String>
-
-        explicit SecureByteArray(const T& value) : SecureByteArray(value.view()) {}
+        requires(std::same_as<std::remove_cvref_t<T>, String> || std::same_as<std::remove_cvref_t<T>, ByteArrayView>)
+        explicit SecureByteArray(const T& value) : SecureByteArray(value.data(), value.size()) {}
 
         explicit SecureByteArray(const ByteArray& bytes) : SecureByteArray(bytes.constData(), bytes.size()) {}
 
@@ -1312,42 +1347,11 @@ namespace Kite
 
         ByteArrayList(List<ByteArray>&& other) noexcept : List<ByteArray>(std::move(other)) {}
 
-        ByteArray join() const
-        {
-            return join(std::string_view{});
-        }
+        ByteArray join() const;
 
-        ByteArray join(std::string_view separator) const
-        {
-            if (empty())
-                return {};
+        ByteArray join(ByteArrayView separator) const;
 
-            std::size_t totalSize = separator.size() * (size() - 1);
-            for (const auto& item : *this)
-                totalSize += item.size();
-
-            ByteArray result;
-            result.reserve(totalSize);
-            for (std::size_t i = 0; i < size(); ++i)
-            {
-                if (i > 0 && !separator.empty())
-                    result.append(separator);
-                result.append((*this)[i]);
-            }
-            return result;
-        }
-
-        ByteArray join(const ByteArray& separator) const
-        {
-            if (separator.isEmpty())
-                return join(std::string_view{});
-            return join(std::string_view(separator.constCharData(), separator.size()));
-        }
-
-        ByteArray join(char separator) const
-        {
-            return join(std::string_view(&separator, 1));
-        }
+        ByteArray join(char separator) const;
     };
 
     inline ByteArrayList ByteArray::split(value_type separator) const
@@ -1501,6 +1505,16 @@ namespace Kite
         constexpr ByteArrayView right(sizetype n) const noexcept
         {
             return (n >= m_sv.size()) ? *this : ByteArrayView(m_sv.substr(m_sv.size() - n));
+        }
+
+        constexpr ByteArrayView first(sizetype n) const noexcept
+        {
+            return left(n);
+        }
+
+        constexpr ByteArrayView last(sizetype n) const noexcept
+        {
+            return right(n);
         }
 
         constexpr ByteArrayView chopped(sizetype n) const noexcept
@@ -1696,6 +1710,102 @@ namespace Kite
     inline ByteArray& ByteArray::operator=(ByteArrayView view)
     {
         return assign(view.data(), view.size());
+    }
+
+    inline std::size_t ByteArray::indexOf(ByteArrayView pattern, std::size_t from) const noexcept
+    {
+        if (pattern.isEmpty() || from >= m_data.size() || pattern.size() > m_data.size() - from)
+            return npos;
+        const auto* pat = pattern.data();
+        const auto it = std::search(m_data.begin() + from, m_data.end(), pat, pat + pattern.size());
+        return (it != m_data.end()) ? static_cast<std::size_t>(std::distance(m_data.begin(), it)) : npos;
+    }
+
+    inline std::size_t ByteArray::indexOf(StringView pattern, std::size_t from) const noexcept
+    {
+        return indexOf(ByteArrayView(pattern), from);
+    }
+
+    inline bool ByteArray::startsWith(ByteArrayView prefix) const noexcept
+    {
+        return startsWith(prefix.toStdStringView());
+    }
+
+    inline bool ByteArray::startsWith(StringView prefix) const noexcept
+    {
+        return startsWith(prefix.toStdStringView());
+    }
+
+    inline bool ByteArray::endsWith(ByteArrayView suffix) const noexcept
+    {
+        return endsWith(suffix.toStdStringView());
+    }
+
+    inline bool ByteArray::endsWith(StringView suffix) const noexcept
+    {
+        return endsWith(suffix.toStdStringView());
+    }
+
+    inline bool ByteArray::contains(ByteArrayView pattern) const noexcept
+    {
+        return indexOf(pattern) != npos;
+    }
+
+    inline bool ByteArray::contains(StringView pattern) const noexcept
+    {
+        return indexOf(pattern) != npos;
+    }
+
+    inline ByteArray& ByteArray::replace(ByteArrayView before, ByteArrayView after)
+    {
+        if (before.isEmpty())
+            return *this;
+        std::size_t pos = 0;
+        while ((pos = indexOf(before, pos)) != npos)
+        {
+            m_data.erase(m_data.begin() + pos, m_data.begin() + pos + before.size());
+            m_data.insert(m_data.begin() + pos, after.begin(), after.end());
+            pos += after.size();
+        }
+        return *this;
+    }
+
+    inline ByteArray& ByteArray::remove(ByteArrayView pattern)
+    {
+        return replace(pattern, ByteArrayView{});
+    }
+
+
+
+    inline ByteArray ByteArrayList::join() const
+    {
+        return join(ByteArrayView{});
+    }
+
+    inline ByteArray ByteArrayList::join(ByteArrayView separator) const
+    {
+        if (empty())
+            return {};
+
+        const std::string_view sepSv = separator.toStdStringView();
+        std::size_t totalSize = sepSv.size() * (size() - 1);
+        for (const auto& item : *this)
+            totalSize += item.size();
+
+        ByteArray result;
+        result.reserve(totalSize);
+        for (std::size_t i = 0; i < size(); ++i)
+        {
+            if (i > 0 && !sepSv.empty())
+                result.append(sepSv);
+            result.append((*this)[i]);
+        }
+        return result;
+    }
+
+    inline ByteArray ByteArrayList::join(char separator) const
+    {
+        return join(ByteArrayView(&separator, 1));
     }
 
     inline ByteArray& ByteArray::assign(ByteArrayView view)

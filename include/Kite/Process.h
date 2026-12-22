@@ -544,7 +544,14 @@ namespace Kite
             MutexLocker lock(m_ioMutex);
 #ifdef _WIN32
             if (processHandle)
-                ::TerminateProcess(processHandle, 9);
+            {
+                if (!::TerminateProcess(processHandle, 9) && jobHandle)
+                    ::TerminateJobObject(jobHandle, 9);
+            }
+            else if (jobHandle)
+            {
+                ::TerminateJobObject(jobHandle, 9);
+            }
 #else
             if (pid > 0)
                 ::kill(static_cast<pid_t>(pid), SIGKILL);

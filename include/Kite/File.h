@@ -567,9 +567,13 @@ namespace Kite
             return result && !error;
         }
 
-        static bool exists(const String& fileName)
+        static bool exists(StringView fileName)
         {
-            return File(fileName).exists();
+            if (fileName.isEmpty() || fileName.contains('\0'))
+                return false;
+            std::error_code error;
+            const bool result = std::filesystem::exists(std::filesystem::path(fileName.toStdStringView()), error);
+            return result && !error;
         }
 
         bool remove()
@@ -580,12 +584,12 @@ namespace Kite
             return std::filesystem::remove(filePath, error) && !error;
         }
 
-        static bool remove(const String& fileName)
+        static bool remove(StringView fileName)
         {
             return File(fileName).remove();
         }
 
-        bool createSymlink(const String& linkName) const
+        bool createSymlink(StringView linkName) const
         {
             if (filePath.empty() || linkName.isEmpty() || linkName.contains('\0'))
                 return false;
@@ -595,17 +599,17 @@ namespace Kite
             return !error;
         }
 
-        static bool createSymlink(const String& targetName, const String& linkName)
+        static bool createSymlink(StringView targetName, StringView linkName)
         {
             return File(targetName).createSymlink(linkName);
         }
 
-        bool link(const String& linkName) const
+        bool link(StringView linkName) const
         {
             return createSymlink(linkName);
         }
 
-        static bool link(const String& targetName, const String& linkName)
+        static bool link(StringView targetName, StringView linkName)
         {
             return createSymlink(targetName, linkName);
         }
@@ -619,7 +623,7 @@ namespace Kite
             return String(target.generic_string());
         }
 
-        static String symLinkTarget(const String& fileName)
+        static String symLinkTarget(StringView fileName)
         {
             return File(fileName).symLinkTarget();
         }
@@ -629,7 +633,7 @@ namespace Kite
             return symLinkTarget();
         }
 
-        static String readLink(const String& fileName)
+        static String readLink(StringView fileName)
         {
             return symLinkTarget(fileName);
         }
@@ -647,7 +651,7 @@ namespace Kite
             return !error;
         }
 
-        static bool resize(const String& fileName, int64 sz)
+        static bool resize(StringView fileName, int64 sz)
         {
             return File(fileName).resize(sz);
         }
@@ -685,7 +689,7 @@ namespace Kite
             return out;
         }
 
-        static Permissions permissions(const String& fileName)
+        static Permissions permissions(StringView fileName)
         {
             return File(fileName).permissions();
         }
@@ -720,7 +724,7 @@ namespace Kite
             return !error;
         }
 
-        static bool setPermissions(const String& fileName, Permissions permissionSpec)
+        static bool setPermissions(StringView fileName, Permissions permissionSpec)
         {
             return File(fileName).setPermissions(permissionSpec);
         }
@@ -1039,6 +1043,11 @@ namespace Kite
         static LineRange lines(const String& path)
         {
             return LineRange(path.view());
+        }
+
+        static LineRange lines(const char* path)
+        {
+            return LineRange(StringView(path));
         }
 
         class LineViewRange
@@ -1489,6 +1498,11 @@ namespace Kite
         static LineViewRange lineViews(const String& path)
         {
             return LineViewRange(path.view());
+        }
+
+        static LineViewRange lineViews(const char* path)
+        {
+            return LineViewRange(StringView(path));
         }
 
         LineViewRange lineViews() noexcept

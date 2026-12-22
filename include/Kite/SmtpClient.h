@@ -573,6 +573,12 @@ namespace Kite
             StartTls = 2
         };
 
+        enum AuthMethod
+        {
+            AutoPassword = 0,
+            XOAuth2 = 1
+        };
+
         SmtpClient() = default;
 
         SmtpClient(String hostName, uint16 port = 587, EncryptionMode mode = StartTls)
@@ -614,6 +620,19 @@ namespace Kite
         {
             user = userName;
             pass = password;
+            authMode = AutoPassword;
+        }
+
+        void setOAuth2Credentials(const String& userName, const String& accessToken)
+        {
+            user = userName;
+            pass = accessToken;
+            authMode = XOAuth2;
+        }
+
+        AuthMethod authMethod() const noexcept
+        {
+            return authMode;
         }
 
         void setDefaultFrom(const String& email, const String& displayName = {})
@@ -947,6 +966,35 @@ namespace Kite
         bool authenticate(TcpSocket& socket, const String& ehloCapabilities)
         {
             String reply;
+            if (authMode == XOAuth2)
+            {
+                String rawAuth;
+                rawAuth.reserve(user.size() + pass.size() + 24);
+                rawAuth.append("user=");
+                rawAuth.append(user);
+                rawAuth.append('\x01');
+                rawAuth.append("auth=Bearer ");
+                rawAuth.append(pass);
+                rawAuth.append("\x01\x01", 2);
+
+                const String b64 = ByteArrayView(rawAuth).toBase64();
+                volatile char* wipePtr = rawAuth.data();
+                for (sizetype i = 0; i < rawAuth.size(); ++i)
+                    wipePtr[i] = '\0';
+                rawAuth.clear();
+
+                if (!sendCommand(socket, "AUTH XOAUTH2 " + b64, 235, reply))
+                {
+                    if (lastCode == 334)
+                    {
+                        String errReply;
+                        sendCommand(socket, "", 535, errReply);
+                    }
+                    return false;
+                }
+                return true;
+            }
+
             const bool supportsLoginOnly =
                 (ehloCapabilities.contains("AUTH") && !ehloCapabilities.contains("PLAIN") &&
                  ehloCapabilities.contains("LOGIN"));
@@ -980,6 +1028,7 @@ namespace Kite
         String host;
         uint16 portNum = 587;
         EncryptionMode encMode = StartTls;
+        AuthMethod authMode = AutoPassword;
         String user;
         String pass;
         MailAddress defaultSender;
@@ -1018,6 +1067,20 @@ namespace Kite
         SmtpAuth(String u, String p) : username(std::move(u)), password(std::move(p)) {}
 
         SmtpAuth(const char* u, const char* p) : username(u ? u : ""), password(p ? p : "") {}
+    };
+
+    struct SmtpOAuth2
+    {
+        String username;
+        String accessToken;
+        SmtpOAuth2() = default;
+
+        SmtpOAuth2(String u, String token) : username(std::move(u)), accessToken(std::move(token)) {}
+
+        SmtpOAuth2(const char* u, const char* token)
+            : username(u ? u : ""), accessToken(token ? token : "")
+        {
+        }
     };
 
     struct From
@@ -1187,6 +1250,7 @@ namespace Kite
             String host;
             uint16 port = 587;
             SmtpClient::EncryptionMode mode = SmtpClient::StartTls;
+            SmtpClient::AuthMethod authMethod = SmtpClient::AutoPassword;
             String username;
             String password;
             int timeoutMs = 10000;
@@ -1220,14 +1284,30 @@ namespace Kite
 
         inline void applyMailOption(SendMailOptions& opts, SmtpAuth&& v)
         {
+            opts.authMethod = SmtpClient::AutoPassword;
             opts.username = std::move(v.username);
             opts.password = std::move(v.password);
         }
 
         inline void applyMailOption(SendMailOptions& opts, const SmtpAuth& v)
         {
+            opts.authMethod = SmtpClient::AutoPassword;
             opts.username = v.username;
             opts.password = v.password;
+        }
+
+        inline void applyMailOption(SendMailOptions& opts, SmtpOAuth2&& v)
+        {
+            opts.authMethod = SmtpClient::XOAuth2;
+            opts.username = std::move(v.username);
+            opts.password = std::move(v.accessToken);
+        }
+
+        inline void applyMailOption(SendMailOptions& opts, const SmtpOAuth2& v)
+        {
+            opts.authMethod = SmtpClient::XOAuth2;
+            opts.username = v.username;
+            opts.password = v.accessToken;
         }
 
         inline void applyMailOption(SendMailOptions& opts, From&& v)
@@ -1354,7 +1434,12 @@ namespace Kite
 
         SmtpClient client(parsed.host, parsed.port, parsed.mode);
         if (!parsed.username.isEmpty() || !parsed.password.isEmpty())
-            client.setCredentials(parsed.username, parsed.password);
+        {
+            if (parsed.authMethod == SmtpClient::XOAuth2)
+                client.setOAuth2Credentials(parsed.username, parsed.password);
+            else
+                client.setCredentials(parsed.username, parsed.password);
+        }
         client.setTimeout(parsed.timeoutMs);
         client.setVerifyPeer(parsed.verifyPeer);
         if (!parsed.caCertPath.isEmpty())

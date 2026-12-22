@@ -46,7 +46,7 @@ namespace Kite
     inline bool readMat(
         SharedMemory& shm,
         cv::Mat& outMat,
-        const String& channel = {},
+        StringView channel = {},
         int timeoutMs = 0,
         int64 maxAgeMs = 0,
         bool skipUnmodified = true
@@ -103,7 +103,7 @@ namespace Kite
     /// @brief Declarative overload of `readMat` accepting `Timeout`, `MaxAge`, and `SkipUnmodified` tags.
     template <typename... Opts>
     requires(sizeof...(Opts) > 0 && (SharedDetail::isReadOptionV<std::remove_cvref_t<Opts>> && ...))
-    inline bool readMat(SharedMemory& shm, cv::Mat& outMat, const String& channel, Opts&&... opts)
+    inline bool readMat(SharedMemory& shm, cv::Mat& outMat, StringView channel, Opts&&... opts)
     {
         OpenCVDetail::MatReadOptions parsed;
         (OpenCVDetail::applyMatReadOption(parsed, std::forward<Opts>(opts)), ...);

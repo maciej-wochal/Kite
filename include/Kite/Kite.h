@@ -6,11 +6,15 @@
 #include "Csv.h"
 #include "Format.h"
 #include "HttpClient.h"
+#include "HttpProxy.h"
+#include "HttpSecurity.h"
 #include "HttpServer.h"
+#include "WebServer.h"
 #include "Json.h"
 #include "LocalSocket.h"
 #include "MimeDatabase.h"
 #include "Network.h"
+#include "OAuth2.h"
 #include "SerialPort.h"
 #include "SmtpClient.h"
 #ifndef KITE_NO_SQL
@@ -26,6 +30,7 @@
 #endif
 
 #ifndef KITE_NO_GLOBAL_USING
+using Kite::AccessControlList;
 using Kite::AllowInsecureAuth;
 using Kite::Archive;
 using Kite::ArchiveEntryInfo;
@@ -41,6 +46,7 @@ using Kite::Bearer;
 using Kite::Body;
 using Kite::Cc;
 using Kite::ClientResponse;
+using Kite::CompressionFormat;
 using Kite::Cookies;
 using Kite::CsvDocument;
 using Kite::CsvOptions;
@@ -66,10 +72,12 @@ using Kite::HostName;
 using Kite::HtmlBody;
 using Kite::HttpError;
 using Kite::HttpErrorCode;
+using Kite::HttpProxy;
 using Kite::HttpRequest;
 using Kite::HttpResponse;
 using Kite::HttpServer;
 using Kite::HttpSession;
+using Kite::ProxyOptions;
 using Kite::IncludeHidden;
 using Kite::JsonArray;
 using Kite::JsonDocument;
@@ -98,10 +106,26 @@ using Kite::MqttWill;
 using Kite::Multipart;
 using Kite::MultipartPart;
 using Kite::OnProgress;
+using Kite::OAuth2AutoDiscovery;
+using Kite::OAuth2Client;
+using Kite::OAuth2Config;
+using Kite::LeakyBucketRateLimiter;
+using Kite::LoadBalancePolicy;
+using Kite::UpstreamGroup;
+using Kite::UpstreamServer;
+using Kite::WebServer;
+using Kite::WebServerConfig;
+using Kite::WebServerLocationConfig;
+using Kite::WebServerVirtualHost;
+using Kite::OAuth2MailProfile;
+using Kite::OAuth2Provider;
+using Kite::OAuth2Result;
+using Kite::OAuth2Token;
 using Kite::OnResponse;
 using Kite::OnUploadProgress;
 using Kite::OpenSerial;
-using Kite::Options;
+using Kite::HttpOptions;
+using Kite::SendRequest;
 using Kite::Pack;
 using Kite::Parameters;
 using Kite::Password;
@@ -124,7 +148,7 @@ using Kite::SerialPort;
 using Kite::SerialPortInfo;
 using Kite::SmtpAuth;
 using Kite::SmtpClient;
-using Kite::SoapEnvelope;
+using Kite::SmtpOAuth2;
 using Kite::SmtpHost;
 using Kite::SmtpPort;
 using Kite::SoapEnvelope;
@@ -192,8 +216,15 @@ using Kite::XmlParseError;
 using Kite::XmlStreamWriter;
 
 #ifdef KITE_ENABLE_SSL
+namespace Crypto = Kite::Crypto;
 using Kite::Cipher;
+using Kite::EncryptionAlgorithm;
 using Kite::Hash;
+using Kite::HtpasswdVerifier;
+using Kite::JwtAlgorithm;
+using Kite::JwtHs256Verifier;
+using Kite::JwtSigner;
+using Kite::JwtVerifier;
 using Kite::PrivateKey;
 using Kite::PublicKey;
 using Kite::SslSocket;

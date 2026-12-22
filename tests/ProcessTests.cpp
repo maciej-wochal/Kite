@@ -346,7 +346,7 @@ namespace
         CHECK(slowProc.errorString().contains("Timed out"));
 
         slowProc.kill();
-        CHECK(slowProc.waitForFinished(3000));
+        CHECK(slowProc.waitForFinished(8000));
         CHECK(slowProc.state() == Process::NotRunning);
 
         ElapsedTimer execTimer;

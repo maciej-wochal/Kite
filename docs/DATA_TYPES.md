@@ -147,9 +147,9 @@ Pipeline stages execute left-to-right during iteration, so **filtering must prec
 for (auto [name, x] : File::lineViews("data.csv")
          .rows(",")
          .where(Item["X"].toDouble() > 2.0)
+         .select(Item["name"], Item["X"].toDouble())
          .skip(1)
-         .limit(10)
-         .select(Item["name"], Item["X"].toDouble()))
+         .limit(10))
 {
     println("{} -> {}", name, x);
 }

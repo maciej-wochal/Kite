@@ -13,16 +13,17 @@
 #    ifndef WIN32_LEAN_AND_MEAN
 #        define WIN32_LEAN_AND_MEAN
 #    endif
+#    include <process.h>
 #    include <windows.h>
 #else
 #    include <ctime>
+#    if defined(__linux__) && defined(__GLIBC__)
+#        include <malloc.h>
+#    elif defined(__APPLE__)
+#        include <malloc/malloc.h>
+#    endif
 #endif
-#if defined(__SANITIZE_THREAD__) && defined(__GNUC__) && !defined(__clang__) && defined(__unix__)
-#    include <errno.h>
-#    include <pthread.h>
-#endif
-#if defined(__SANITIZE_THREAD__) && defined(__GNUC__) && !defined(__clang__) && defined(__unix__)
-#    include <ctime>
+#if !defined(_WIN32)
 #    include <errno.h>
 #    include <pthread.h>
 #endif
@@ -692,6 +693,16 @@ namespace Kite
             unregisterActiveThread(this);
         }
 
+        void setStackSize(sizetype bytes) noexcept
+        {
+            stackSizeBytes.store(bytes);
+        }
+
+        sizetype stackSize() const noexcept
+        {
+            return stackSizeBytes.load();
+        }
+
         void start()
         {
             if (runningFlag.load())
@@ -704,34 +715,99 @@ namespace Kite
             interruptionRequested.store(false);
             runningFlag.store(true);
             MutexLocker lock(stopMutex);
-            worker = std::thread(
-                [this]()
-                {
-                    struct CurrentGuard
-                    {
-                        Thread* prev;
-                        explicit CurrentGuard(Thread* cur) noexcept : prev(currentThreadSlot())
-                        {
-                            currentThreadSlot() = cur;
-                        }
-                        ~CurrentGuard() noexcept
-                        {
-                            currentThreadSlot() = prev;
-                        }
-                    } guard(this);
 
-                    try
+            auto entryLambda = [this]()
+            {
+                struct CurrentGuard
+                {
+                    Thread* prev;
+                    explicit CurrentGuard(Thread* cur) noexcept : prev(currentThreadSlot())
                     {
-                        run();
+                        currentThreadSlot() = cur;
                     }
-                    catch (...)
+                    ~CurrentGuard() noexcept
                     {
-                        runningFlag.store(false);
-                        throw;
+                        currentThreadSlot() = prev;
                     }
-                    runningFlag.store(false);
+                } guard(this);
+
+                try
+                {
+                    run();
                 }
-            );
+                catch (...)
+                {
+                    runningFlag.store(false);
+                    throw;
+                }
+                runningFlag.store(false);
+            };
+
+            const sizetype reqStack = stackSizeBytes.load();
+            if (reqStack > 0)
+            {
+                struct CustomStackCtx
+                {
+                    decltype(entryLambda) fn;
+                };
+                auto* ctx = new CustomStackCtx{std::move(entryLambda)};
+#ifdef _WIN32
+                const unsigned stackArg = reqStack > static_cast<sizetype>(0x7FFFFFFFu)
+                                              ? 0x7FFFFFFFu
+                                              : static_cast<unsigned>(reqStack);
+                unsigned tid = 0;
+                const uintptr_t h = ::_beginthreadex(
+                    nullptr,
+                    stackArg,
+                    [](void* arg) -> unsigned
+                    {
+                        std::unique_ptr<CustomStackCtx> holder(static_cast<CustomStackCtx*>(arg));
+                        holder->fn();
+                        return 0u;
+                    },
+                    ctx,
+                    STACK_SIZE_PARAM_IS_A_RESERVATION,
+                    &tid
+                );
+                if (h != 0)
+                {
+                    winHandle = reinterpret_cast<HANDLE>(h);
+                    winThreadId = static_cast<DWORD>(tid);
+                    return;
+                }
+#else
+                pthread_attr_t attr;
+                ::pthread_attr_init(&attr);
+                const sizetype minStack = static_cast<sizetype>(PTHREAD_STACK_MIN);
+                const sizetype effectiveStack = reqStack < minStack ? minStack : reqStack;
+                ::pthread_attr_setstacksize(&attr, effectiveStack);
+
+                pthread_t pt{};
+                const int rc = ::pthread_create(
+                    &pt,
+                    &attr,
+                    [](void* arg) -> void*
+                    {
+                        std::unique_ptr<CustomStackCtx> holder(static_cast<CustomStackCtx*>(arg));
+                        holder->fn();
+                        return nullptr;
+                    },
+                    ctx
+                );
+                ::pthread_attr_destroy(&attr);
+                if (rc == 0)
+                {
+                    posixHandle = pt;
+                    hasPosixHandle = true;
+                    return;
+                }
+#endif
+                auto fallbackFn = std::move(ctx->fn);
+                delete ctx;
+                worker = std::thread(std::move(fallbackFn));
+                return;
+            }
+            worker = std::thread(std::move(entryLambda));
         }
 
         void requestInterruption() noexcept
@@ -773,18 +849,67 @@ namespace Kite
 
         void wait()
         {
+#ifdef _WIN32
+            HANDLE winToJoin = nullptr;
+#else
+            pthread_t ptToJoin{};
+            bool joinPosix = false;
+#endif
             std::thread toJoin;
             {
                 MutexLocker lock(stopMutex);
-                if (!worker.joinable())
-                    return;
-                if (currentThreadSlot() == this || std::this_thread::get_id() == worker.get_id())
+#ifdef _WIN32
+                if (winHandle != nullptr)
                 {
-                    worker.detach();
-                    return;
+                    winToJoin = winHandle;
+                    winHandle = nullptr;
+                    const DWORD curTid = ::GetCurrentThreadId();
+                    if (currentThreadSlot() == this || curTid == winThreadId)
+                    {
+                        ::CloseHandle(winToJoin);
+                        return;
+                    }
                 }
-                toJoin = std::move(worker);
+                else
+#else
+                if (hasPosixHandle)
+                {
+                    hasPosixHandle = false;
+                    if (currentThreadSlot() == this || ::pthread_equal(::pthread_self(), posixHandle) != 0)
+                    {
+                        ::pthread_detach(posixHandle);
+                        return;
+                    }
+                    ptToJoin = posixHandle;
+                    joinPosix = true;
+                }
+                else
+#endif
+                {
+                    if (!worker.joinable())
+                        return;
+                    if (currentThreadSlot() == this || std::this_thread::get_id() == worker.get_id())
+                    {
+                        worker.detach();
+                        return;
+                    }
+                    toJoin = std::move(worker);
+                }
             }
+#ifdef _WIN32
+            if (winToJoin != nullptr)
+            {
+                ::WaitForSingleObject(winToJoin, INFINITE);
+                ::CloseHandle(winToJoin);
+                return;
+            }
+#else
+            if (joinPosix)
+            {
+                ::pthread_join(ptToJoin, nullptr);
+                return;
+            }
+#endif
             if (toJoin.joinable())
                 toJoin.join();
         }
@@ -913,14 +1038,14 @@ namespace Kite
 
         static Mutex& registryMutex() noexcept
         {
-            static Mutex mtx;
-            return mtx;
+            static Mutex* mtx = new Mutex;
+            return *mtx;
         }
 
         static List<Thread*>& activeThreads()
         {
-            static List<Thread*> list;
-            return list;
+            static List<Thread*>* list = new List<Thread*>;
+            return *list;
         }
 
         static void registerActiveThread(Thread* t)
@@ -958,10 +1083,18 @@ namespace Kite
 
         std::function<void()> task;
         std::thread worker;
+#ifdef _WIN32
+        HANDLE winHandle = nullptr;
+        DWORD winThreadId = 0;
+#else
+        pthread_t posixHandle{};
+        bool hasPosixHandle = false;
+#endif
         mutable Mutex metaMutex;
         String threadName;
         Mutex stopMutex;
         WaitCondition stopCv;
+        AtomicSize stackSizeBytes{0};
         AtomicInt threadId{0};
         AtomicInt intervalMs{0};
         AtomicBool runningFlag{false};
@@ -969,24 +1102,16 @@ namespace Kite
         AtomicBool autoCleanup{false};
     };
 
-    /// @brief Fixed-size worker thread pool supporting Async() tasks, Future::then(), and whenAll().
-    ///
-    /// @code
-    /// ThreadPool pool(4);
-    /// auto f = Async(pool, []() { return 21; }).then([](int x) { return x * 2; });
-    /// println("Result: {}", f.get());
-    /// @endcode
+    /// @brief Elastic worker thread pool supporting Async() tasks, Future::then(), and whenAll().
     template <typename T>
     class Future;
 
     class ThreadPool
     {
     public:
-        explicit ThreadPool(std::size_t threadCount = Thread::idealThreadCount())
+        explicit ThreadPool(std::size_t maxThreads = Thread::idealThreadCount())
         {
-            const std::size_t initialCount = threadCount == 0 ? 1 : threadCount;
-            maxThreadsLimit = initialCount;
-            startWorkers(initialCount);
+            maxThreadsLimit = maxThreads == 0 ? 1u : maxThreads;
         }
 
         ThreadPool(const ThreadPool&) = delete;
@@ -1003,27 +1128,70 @@ namespace Kite
             return &instance;
         }
 
+        void setMinThreadCount(int minThreads)
+        {
+            const sizetype target = minThreads < 0 ? 0u : static_cast<sizetype>(minThreads);
+            {
+                MutexLocker lock(queueMutex);
+                minThreadsLimit = target;
+                if (maxThreadsLimit < minThreadsLimit)
+                    maxThreadsLimit = minThreadsLimit;
+                if (!stopping.load() && runningWorkers < minThreadsLimit)
+                    spawnWorkersLocked(minThreadsLimit - runningWorkers);
+            }
+            queueCv.wakeAll();
+        }
+
+        int minThreadCount() const noexcept
+        {
+            MutexLocker lock(queueMutex);
+            return static_cast<int>(minThreadsLimit);
+        }
+
         void setMaxThreadCount(int maxThreads)
         {
-            const std::size_t target = maxThreads < 1 ? 1u : static_cast<std::size_t>(maxThreads);
+            const sizetype target = maxThreads < 1 ? 1u : static_cast<sizetype>(maxThreads);
             {
-                std::lock_guard<std::mutex> lock(queueMutex);
+                MutexLocker lock(queueMutex);
                 maxThreadsLimit = target;
-                if (!stopping.load() && runningWorkers < maxThreadsLimit)
-                    spawnWorkersLocked(maxThreadsLimit - runningWorkers);
+                if (minThreadsLimit > maxThreadsLimit)
+                    minThreadsLimit = maxThreadsLimit;
+                if (!stopping.load() && idleWorkers == 0 && !tasks.isEmpty() && runningWorkers < maxThreadsLimit)
+                {
+                    const sizetype freeSlots = maxThreadsLimit - runningWorkers;
+                    const sizetype needed = tasks.size() < freeSlots ? tasks.size() : freeSlots;
+                    spawnWorkersLocked(needed);
+                }
             }
-            queueCv.notify_all();
+            queueCv.wakeAll();
         }
 
         int maxThreadCount() const noexcept
         {
-            std::lock_guard<std::mutex> lock(queueMutex);
+            MutexLocker lock(queueMutex);
             return static_cast<int>(maxThreadsLimit);
+        }
+
+        void setExpiryTimeout(int msecs) noexcept
+        {
+            expiryTimeoutMs.store(msecs);
+            queueCv.wakeAll();
+        }
+
+        int expiryTimeout() const noexcept
+        {
+            return expiryTimeoutMs.load();
         }
 
         int activeThreadCount() const noexcept
         {
             return static_cast<int>(activeTasks.load());
+        }
+
+        int runningThreadCount() const noexcept
+        {
+            MutexLocker lock(queueMutex);
+            return static_cast<int>(runningWorkers);
         }
 
         template <typename... Ts>
@@ -1035,65 +1203,141 @@ namespace Kite
             if (!task)
                 return;
 
+            List<Thread::Ptr> retiredToJoin;
+            bool shouldNotify = false;
             {
-                std::lock_guard<std::mutex> lock(queueMutex);
+                MutexLocker lock(queueMutex);
                 if (stopping.load())
                     return;
-                tasks.push(std::move(task));
+
+                collectFinishedWorkersLocked(retiredToJoin);
+                tasks.append(std::move(task));
                 ++unfinishedTasks;
+
+                const sizetype busyWorkers = static_cast<sizetype>(activeTasks.load());
+                const sizetype availableWorkers = (runningWorkers > busyWorkers) ? (runningWorkers - busyWorkers) : 0;
+                if (availableWorkers >= tasks.size())
+                    shouldNotify = true;
+                else if (runningWorkers < maxThreadsLimit)
+                    spawnWorkersLocked(1);
+                else if (idleWorkers > 0)
+                    shouldNotify = true;
             }
-            queueCv.notify_one();
+
+            if (shouldNotify)
+                queueCv.wakeOne();
+
+            bool shouldTrimHeap = false;
+            if (!retiredToJoin.isEmpty())
+            {
+                for (auto& w : retiredToJoin)
+                {
+                    if (w)
+                        w->wait();
+                }
+                MutexLocker lock(queueMutex);
+                shouldTrimHeap = (runningWorkers <= minThreadsLimit && tasks.isEmpty());
+            }
+            if (shouldTrimHeap)
+                trimProcessHeap();
         }
 
         bool waitForDone(int msecs = -1)
         {
-            std::unique_lock<std::mutex> lock(queueMutex);
+            MutexLocker lock(queueMutex);
             if (msecs < 0)
             {
-                doneCv.wait(lock, [this]() { return unfinishedTasks == 0; });
+                doneCv.wait(queueMutex, [this]() { return unfinishedTasks == 0; });
                 return true;
             }
-            return doneCv.wait_for(lock, std::chrono::milliseconds(msecs), [this]() { return unfinishedTasks == 0; });
+            return doneCv.wait(queueMutex, static_cast<unsigned long>(msecs), [this]() { return unfinishedTasks == 0; });
         }
 
     private:
-        void startWorkers(std::size_t count)
+        friend class HttpServer;
+
+        void restart()
         {
-            std::lock_guard<std::mutex> lock(queueMutex);
-            spawnWorkersLocked(count);
+            shutdown();
+            MutexLocker lock(queueMutex);
+            stopping.store(false);
+            if (minThreadsLimit > 0)
+                spawnWorkersLocked(minThreadsLimit);
         }
 
-        void spawnWorkersLocked(std::size_t count)
+        void collectFinishedWorkersLocked(List<Thread::Ptr>& outFinished)
         {
+            for (sizetype idx = 0; idx < workers.size();)
+            {
+                if (workers[idx] && workers[idx]->isFinished())
+                {
+                    outFinished.append(std::move(workers[idx]));
+                    workers.removeAt(idx);
+                }
+                else
+                {
+                    ++idx;
+                }
+            }
+        }
+
+        void spawnWorkersLocked(sizetype count)
+        {
+#if defined(__linux__) && defined(__GLIBC__)
+            static bool arenaConfigured = []() noexcept
+            {
+                ::mallopt(M_ARENA_MAX, 2);
+                return true;
+            }();
+            (void)arenaConfigured;
+#endif
             workers.reserve(workers.size() + count);
-            for (std::size_t i = 0; i < count; ++i)
+            for (sizetype i = 0; i < count; ++i)
             {
                 ++runningWorkers;
-                workers.emplace_back(
-                    [this]()
+                auto w = Thread::create(
+                    [this](Thread&)
                     {
                         while (true)
                         {
                             std::function<void()> job;
                             {
-                                std::unique_lock<std::mutex> lock(queueMutex);
-                                queueCv.wait(
-                                    lock,
-                                    [this]()
-                                    { return stopping.load() || !tasks.empty() || runningWorkers > maxThreadsLimit; }
-                                );
-                                if (stopping.load() && tasks.empty())
+                                MutexLocker lock(queueMutex);
+                                ++idleWorkers;
+                                const int timeoutMs = expiryTimeoutMs.load();
+                                auto wakePred = [this]()
+                                { return stopping.load() || !tasks.isEmpty() || runningWorkers > maxThreadsLimit; };
+
+                                bool wokeByPred = false;
+                                if (timeoutMs < 0)
+                                {
+                                    queueCv.wait(queueMutex, wakePred);
+                                    wokeByPred = true;
+                                }
+                                else
+                                {
+                                    wokeByPred = queueCv.wait(
+                                        queueMutex, static_cast<unsigned long>(timeoutMs), wakePred
+                                    );
+                                }
+                                --idleWorkers;
+
+                                if ((stopping.load() && tasks.isEmpty()) ||
+                                    (runningWorkers > maxThreadsLimit && tasks.isEmpty()) ||
+                                    (!wokeByPred && tasks.isEmpty() && runningWorkers > minThreadsLimit))
                                 {
                                     --runningWorkers;
+                                    const bool shouldTrim = !stopping.load();
+                                    lock.unlock();
+                                    if (shouldTrim)
+                                        trimProcessHeap();
                                     return;
                                 }
-                                if (runningWorkers > maxThreadsLimit)
-                                {
-                                    --runningWorkers;
-                                    return;
-                                }
+                                if (tasks.isEmpty())
+                                    continue;
+
                                 job = std::move(tasks.front());
-                                tasks.pop();
+                                tasks.removeAt(0);
                             }
 
                             ++activeTasks;
@@ -1112,45 +1356,69 @@ namespace Kite
                         }
                     }
                 );
+                w->setStackSize(512u * 1024u);
+                w->start();
+                workers.append(std::move(w));
             }
         }
 
         void finishOneTask()
         {
-            std::lock_guard<std::mutex> lock(queueMutex);
+            MutexLocker lock(queueMutex);
             if (unfinishedTasks > 0)
                 --unfinishedTasks;
             if (unfinishedTasks == 0)
-                doneCv.notify_all();
+                doneCv.wakeAll();
         }
 
         void shutdown()
         {
-            std::vector<std::thread> toJoin;
+            List<Thread::Ptr> toJoin;
             {
-                std::lock_guard<std::mutex> lock(queueMutex);
+                MutexLocker lock(queueMutex);
                 stopping.store(true);
-                toJoin.swap(workers);
+                toJoin = std::move(workers);
+                workers.clear();
+                tasks.clear();
+                unfinishedTasks = 0;
                 runningWorkers = 0;
+                idleWorkers = 0;
             }
-            queueCv.notify_all();
+            queueCv.wakeAll();
+            doneCv.wakeAll();
             for (auto& w : toJoin)
             {
-                if (w.joinable())
-                    w.join();
+                if (w)
+                    w->wait();
             }
+            if (!toJoin.isEmpty())
+                trimProcessHeap();
         }
 
-        std::vector<std::thread> workers;
-        std::queue<std::function<void()>> tasks;
-        mutable std::mutex queueMutex;
-        detail::ThreadCondVar queueCv;
-        detail::ThreadCondVar doneCv;
-        std::atomic<bool> stopping{false};
-        std::atomic<std::size_t> activeTasks{0};
-        std::size_t unfinishedTasks = 0;
-        std::size_t maxThreadsLimit = 0;
-        std::size_t runningWorkers = 0;
+        static void trimProcessHeap() noexcept
+        {
+#if defined(__linux__) && defined(__GLIBC__)
+            ::malloc_trim(0);
+#elif defined(__APPLE__)
+            ::malloc_zone_pressure_relief(nullptr, 0);
+#elif defined(_WIN32)
+            ::HeapCompact(::GetProcessHeap(), 0);
+#endif
+        }
+
+        List<Thread::Ptr> workers;
+        List<std::function<void()>> tasks;
+        mutable Mutex queueMutex;
+        WaitCondition queueCv;
+        WaitCondition doneCv;
+        AtomicBool stopping{false};
+        AtomicInt expiryTimeoutMs{30000};
+        AtomicSize activeTasks{0};
+        sizetype unfinishedTasks = 0;
+        sizetype minThreadsLimit = 0;
+        sizetype maxThreadsLimit = 0;
+        sizetype runningWorkers = 0;
+        sizetype idleWorkers = 0;
     };
 
     template <typename T = Thread> class ThreadGroup
@@ -1201,6 +1469,14 @@ namespace Kite
         T* add(std::function<void(Thread&)> fn)
         {
             items.push_back(Thread::create(std::move(fn)));
+            return items.back().get();
+        }
+
+        T* add(StringView name, std::function<void(Thread&)> fn)
+        {
+            auto ptr = Thread::create(std::move(fn));
+            ptr->setName(name);
+            items.push_back(std::move(ptr));
             return items.back().get();
         }
 

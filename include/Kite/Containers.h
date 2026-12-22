@@ -46,6 +46,16 @@ namespace Kite
         }
 
         template <std::size_t I>
+        constexpr T& get() noexcept
+        {
+            static_assert(I < 2);
+            if constexpr (I == 0)
+                return first;
+            else
+                return second;
+        }
+
+        template <std::size_t I>
         constexpr const T& get() const noexcept
         {
             static_assert(I < 2);
@@ -324,6 +334,8 @@ namespace Kite
             constexpr auto trimmed() const { return chain([](const auto& x) { return x.trimmed(); }); }
             constexpr auto left(std::size_t n) const { return chain([n](const auto& x) { return x.left(n); }); }
             constexpr auto right(std::size_t n) const { return chain([n](const auto& x) { return x.right(n); }); }
+            constexpr auto first(std::size_t n) const { return chain([n](const auto& x) { return x.first(n); }); }
+            constexpr auto last(std::size_t n) const { return chain([n](const auto& x) { return x.last(n); }); }
             constexpr auto mid(std::size_t pos, std::size_t len = static_cast<std::size_t>(-1)) const
             {
                 return chain([pos, len](const auto& x) { return x.mid(pos, len); });
@@ -1198,7 +1210,9 @@ namespace Kite
             m_data.push_back(std::move(value));
         }
 
-        void append(const List<T>& other)
+        template <typename U>
+            requires std::derived_from<std::remove_cvref_t<U>, List<T>>
+        void append(U&& other)
         {
             m_data.insert(m_data.end(), other.m_data.begin(), other.m_data.end());
         }
@@ -4233,6 +4247,8 @@ namespace Kite
         constexpr auto trimmed() const { return selfProj().trimmed(); }
         constexpr auto left(std::size_t n) const { return selfProj().left(n); }
         constexpr auto right(std::size_t n) const { return selfProj().right(n); }
+        constexpr auto first(std::size_t n) const { return selfProj().first(n); }
+        constexpr auto last(std::size_t n) const { return selfProj().last(n); }
         constexpr auto mid(std::size_t pos, std::size_t len = static_cast<std::size_t>(-1)) const
         {
             return selfProj().mid(pos, len);

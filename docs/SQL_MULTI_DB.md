@@ -35,7 +35,7 @@ kite_add_sql_schema(
 int main()
 {
     SqlDatabase db = SqlDatabase::database("QSQLITE", "app.db");
-    if (!db.isValid())
+    if (not db.isValid())
     {
         eprintln("Connection error: {}", db.lastError().text);
         return 1;
@@ -87,7 +87,7 @@ SqlDatabase dbReplica = SqlDatabase::database("QSQLITE", "replica", "replica.db"
 //     ConnectTimeout{Seconds(5)}, PoolSize{2, 16}
 // );
 
-if (!Db::migrate("primary") || !Db::migrate("replica"))
+if (not Db::migrate("primary") or not Db::migrate("replica"))
 {
     eprintln("Migration failed! primary: {}, replica: {}",
              dbPrimary.lastError().text, dbReplica.lastError().text);
@@ -145,16 +145,15 @@ auto teamRows = e.select(e.name, m.name).leftJoin(m, e.managerId == m.id).exec()
 When built with `KITE_ENABLE_SQLITE`, `KITE_ENABLE_POSTGRES`, or `KITE_ENABLE_MYSQL`, Kite links against the C client libraries detected by CMake at configure time. For applications that ship optional database backends, deploy to target machines where a SQL client library may not be pre-installed, or enforce strict runtime boundaries for license compliance, `Kite::Library` (`<Kite/Library.h>`) provides cross-platform runtime loading over `dlopen` (Linux/macOS/BSD) and `LoadLibraryExW` (Windows):
 
 ```cpp
-#include <Kite/Library.h>
-#include <Kite/Sql.h>
+#include <Kite/Kite.h>
 
 // Load a database client or plugin library at runtime without a hard link-time dependency:
 #ifdef _WIN32
-Kite::Library mariaDriver("libmariadb.dll");
+Library mariaDriver("libmariadb.dll");
 #elif defined(__APPLE__)
-Kite::Library mariaDriver("libmariadb.3.dylib");
+Library mariaDriver("libmariadb.3.dylib");
 #else
-Kite::Library mariaDriver("libmariadb.so.3");
+Library mariaDriver("libmariadb.so.3");
 #endif
 
 if (mariaDriver.load())
