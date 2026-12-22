@@ -683,12 +683,12 @@ static int testTlsStartTlsAndMain()
                     peer.readLine(256, 1000);
                     peer.write("354 Go\r\n");
                     ByteArray bodyAccum;
-                    while (true)
+                    while (!bodyAccum.endsWith("\r\n.\r\n"))
                     {
-                        ByteArray dl = peer.readLine(8192, 2000);
-                        if (dl.isEmpty() || dl.toString() == ".\r\n")
+                        ByteArray chunk = peer.read(65536, 5000);
+                        if (chunk.isEmpty())
                             break;
-                        bodyAccum.append(dl);
+                        bodyAccum.append(chunk);
                     }
                     peer.write("250 Delivered\r\n");
                     peer.readLine(256, 1000);

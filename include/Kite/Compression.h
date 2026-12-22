@@ -1,6 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#ifndef KITE_INLINE
+#    ifdef KITE_COMPILED_LIB
+#        define KITE_INLINE
+#    else
+#        define KITE_INLINE inline
+#    endif
+#endif
+
+#ifndef KITE_API
+#    if defined(KITE_COMPILED_LIB) && defined(KITE_SHARED_LIB)
+#        if defined(_WIN32)
+#            ifdef KITE_BUILDING_LIB
+#                define KITE_API __declspec(dllexport)
+#            else
+#                define KITE_API __declspec(dllimport)
+#            endif
+#        else
+#            define KITE_API __attribute__((visibility("default")))
+#        endif
+#    else
+#        define KITE_API
+#    endif
+#endif
+
 #include "ByteArray.h"
 #include "Containers.h"
 
@@ -8,10 +32,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-
-#ifdef KITE_ENABLE_ZLIB
-#include <zlib.h>
-#endif
 
 namespace Kite
 {
@@ -638,86 +658,14 @@ namespace Kite
         }
 
 #ifdef KITE_ENABLE_ZLIB
-        inline ByteArray zlibCompressImpl(ByteArrayView data, CompressionFormat format, int level)
-        {
-            const int zLevel = (level < 0) ? Z_DEFAULT_COMPRESSION : std::clamp(level, 0, 9);
-            int windowBits = MAX_WBITS;
-            if (format == CompressionFormat::Deflate)
-                windowBits = -MAX_WBITS;
-            else if (format == CompressionFormat::Gzip)
-                windowBits = MAX_WBITS + 16;
+        KITE_API ByteArray zlibCompressImpl(ByteArrayView data, CompressionFormat format, int level);
 
-            z_stream strm{};
-            if (deflateInit2(&strm, zLevel, Z_DEFLATED, windowBits, 8, Z_DEFAULT_STRATEGY) != Z_OK)
-                return {};
-
-            const sizetype prefixLen = (format == CompressionFormat::Qt) ? 4u : 0u;
-            ByteArray out;
-            out.resizeUninitialized(prefixLen + deflateBound(&strm, static_cast<uLong>(data.size())));
-            if (prefixLen == 4u)
-            {
-                const auto sz = static_cast<uint32>(data.size());
-                out[0] = static_cast<uint8>((sz >> 24) & 0xFFu);
-                out[1] = static_cast<uint8>((sz >> 16) & 0xFFu);
-                out[2] = static_cast<uint8>((sz >> 8) & 0xFFu);
-                out[3] = static_cast<uint8>(sz & 0xFFu);
-            }
-
-            strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(data.data()));
-            strm.avail_in = static_cast<uInt>(data.size());
-            strm.next_out = out.data() + prefixLen;
-            strm.avail_out = static_cast<uInt>(out.size() - prefixLen);
-
-            const int rc = deflate(&strm, Z_FINISH);
-            const std::size_t totalSize = prefixLen + static_cast<std::size_t>(strm.total_out);
-            deflateEnd(&strm);
-            if (rc != Z_STREAM_END)
-                return {};
-
-            out.resizeUninitialized(totalSize);
-            return out;
-        }
-
-        inline bool zlibInflateWindow(
+        KITE_API bool zlibInflateWindow(
             Span<const uint8> src,
             int windowBits,
             List<uint8>& out,
             std::size_t maxOutputBytes = kDefaultMaxUncompressedSize
-        )
-        {
-            z_stream strm{};
-            if (inflateInit2(&strm, windowBits) != Z_OK)
-                return false;
-
-            strm.next_in = const_cast<Bytef*>(src.data());
-            strm.avail_in = static_cast<uInt>(src.size());
-
-            Array<uint8, 32768> chunk{};
-            int rc = Z_OK;
-            while (rc == Z_OK)
-            {
-                strm.next_out = chunk.data();
-                strm.avail_out = static_cast<uInt>(chunk.size());
-                rc = inflate(&strm, Z_NO_FLUSH);
-                if (rc != Z_OK && rc != Z_STREAM_END)
-                {
-                    inflateEnd(&strm);
-                    out.clear();
-                    return false;
-                }
-                const std::size_t produced = chunk.size() - static_cast<std::size_t>(strm.avail_out);
-                if (maxOutputBytes > 0 && out.size() + produced > maxOutputBytes)
-                {
-                    inflateEnd(&strm);
-                    out.clear();
-                    return false;
-                }
-                out.insert(out.end(), chunk.data(), chunk.data() + produced);
-            }
-            const bool noTrailing = (strm.avail_in == 0);
-            inflateEnd(&strm);
-            return rc == Z_STREAM_END && noTrailing;
-        }
+        );
 #endif
 
         inline ByteArray compressImpl(ByteArrayView data, CompressionFormat format, int level)
@@ -877,30 +825,31 @@ namespace Kite
             };
 
 #ifdef KITE_ENABLE_ZLIB
+            constexpr int kZlibMaxWBits = 15;
             if (format == CompressionFormat::Gzip)
-                ok = zlibInflateWindow(s, MAX_WBITS + 16, out, maxOutputBytes);
+                ok = zlibInflateWindow(s, kZlibMaxWBits + 16, out, maxOutputBytes);
             else if (format == CompressionFormat::Zlib)
-                ok = zlibInflateWindow(s, MAX_WBITS, out, maxOutputBytes);
+                ok = zlibInflateWindow(s, kZlibMaxWBits, out, maxOutputBytes);
             else if (format == CompressionFormat::Qt && s.size() >= 10)
             {
                 const uint32 expectedSize = readQtSize(s);
                 const std::size_t cap = effectiveCap(expectedSize);
-                ok = (expectedSize == 0 || cap > 0) && zlibInflateWindow(s.subspan(4), MAX_WBITS, out, cap) &&
+                ok = (expectedSize == 0 || cap > 0) && zlibInflateWindow(s.subspan(4), kZlibMaxWBits, out, cap) &&
                      static_cast<uint32>(out.size()) == expectedSize;
             }
             else if (format == CompressionFormat::Deflate)
-                ok = zlibInflateWindow(s, -MAX_WBITS, out, maxOutputBytes);
+                ok = zlibInflateWindow(s, -kZlibMaxWBits, out, maxOutputBytes);
             else if (format == CompressionFormat::Auto)
             {
                 if (s.size() >= 18 && s[0] == 0x1Fu && s[1] == 0x8Bu && s[2] == 0x08u)
-                    ok = zlibInflateWindow(s, MAX_WBITS + 16, out, maxOutputBytes);
+                    ok = zlibInflateWindow(s, kZlibMaxWBits + 16, out, maxOutputBytes);
                 else if (isValidZlibHeader(s))
-                    ok = zlibInflateWindow(s, MAX_WBITS, out, maxOutputBytes);
+                    ok = zlibInflateWindow(s, kZlibMaxWBits, out, maxOutputBytes);
                 else if (s.size() >= 10 && isValidZlibHeader(s.subspan(4)))
                 {
                     const uint32 expectedSize = readQtSize(s);
                     const std::size_t cap = effectiveCap(expectedSize);
-                    ok = (expectedSize == 0 || cap > 0) && zlibInflateWindow(s.subspan(4), MAX_WBITS, out, cap) &&
+                    ok = (expectedSize == 0 || cap > 0) && zlibInflateWindow(s.subspan(4), kZlibMaxWBits, out, cap) &&
                          static_cast<uint32>(out.size()) == expectedSize;
                 }
             }
@@ -974,3 +923,7 @@ namespace Kite
         return CompressionDetail::uncompressImpl(*this, format, maxUncompressedSize);
     }
 } // namespace Kite
+
+#ifndef KITE_COMPILED_LIB
+#    include "Compression.ipp"
+#endif

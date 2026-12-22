@@ -127,6 +127,78 @@ namespace Kite
             stopWorker();
         }
 
+        void replacePaths(const StringList& paths)
+        {
+            Map<String, FileState> nextFiles;
+            Map<String, DirState> nextDirs;
+            for (const auto& path : paths)
+            {
+                if (path.isEmpty())
+                    continue;
+                const FileInfo info(path);
+                if (!info.exists())
+                    continue;
+                const String key = Dir::cleanPath(path);
+                if (info.isDir())
+                {
+                    if (!nextDirs.contains(key))
+                    {
+                        DirState state;
+                        state.originalPath = path;
+                        state.entries = snapshotDirectory(key);
+                        nextDirs.insert(key, std::move(state));
+                    }
+                }
+                else
+                {
+                    if (!nextFiles.contains(key))
+                    {
+                        FileState state;
+                        state.originalPath = path;
+                        state.meta = snapshotFile(key);
+                        nextFiles.insert(key, std::move(state));
+                    }
+                }
+            }
+
+            bool shouldStart = false;
+            bool shouldStop = false;
+            {
+                MutexLocker lock(m_mutex);
+                m_files = std::move(nextFiles);
+                m_dirs = std::move(nextDirs);
+                if (m_files.isEmpty() && m_dirs.isEmpty())
+                {
+                    if (m_running)
+                    {
+                        m_running = false;
+                        shouldStop = true;
+                    }
+                }
+                else if (!m_running)
+                {
+                    m_running = true;
+                    shouldStart = true;
+                }
+            }
+
+            if (shouldStop)
+            {
+                stopWorker();
+            }
+            else if (shouldStart)
+            {
+                if (m_worker)
+                    m_worker->stop();
+                m_worker = Thread::create([this](Thread&) { workerLoop(); });
+                m_worker->start();
+            }
+            else
+            {
+                m_cv.wakeAll();
+            }
+        }
+
         bool addPath(StringView path)
         {
             if (path.isEmpty())

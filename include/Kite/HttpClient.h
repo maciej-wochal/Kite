@@ -29,7 +29,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
-#include <future>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -2726,24 +2725,9 @@ namespace Kite
 
     namespace HttpClientDetail
     {
-        inline std::future<ClientResponse> dispatchAsync(RequestSpec spec)
+        inline Future<ClientResponse> dispatchAsync(RequestSpec spec)
         {
-            auto promise = std::make_shared<std::promise<ClientResponse>>();
-            std::future<ClientResponse> fut = promise->get_future();
-            ThreadPool::globalInstance()->start(
-                [spec = std::move(spec), promise]() mutable
-                {
-                    try
-                    {
-                        promise->set_value(executeRequest(std::move(spec)));
-                    }
-                    catch (...)
-                    {
-                        promise->set_exception(std::current_exception());
-                    }
-                }
-            );
-            return fut;
+            return Async([s = std::move(spec)]() mutable { return executeRequest(std::move(s)); });
         }
 
         inline void dispatchAsyncCallback(RequestSpec spec, ClientResponseCallback callback)
@@ -2809,42 +2793,50 @@ namespace Kite
         );
     }
 
-    template <HttpRequestOption... Opts> ClientResponse Options(const Url& url, Opts&&... options)
+    template <HttpRequestOption... Opts> ClientResponse HttpOptions(const Url& url, Opts&&... options)
     {
         return HttpClientDetail::executeRequest(
             HttpClientDetail::makeSpec("OPTIONS", url, std::forward<Opts>(options)...)
         );
     }
 
-    template <HttpRequestOption... Opts> std::future<ClientResponse> GetAsync(const Url& url, Opts&&... options)
+    template <HttpRequestOption... Opts>
+    ClientResponse SendRequest(StringView method, const Url& url, Opts&&... options)
+    {
+        return HttpClientDetail::executeRequest(
+            HttpClientDetail::makeSpec(method, url, std::forward<Opts>(options)...)
+        );
+    }
+
+    template <HttpRequestOption... Opts> Future<ClientResponse> GetAsync(const Url& url, Opts&&... options)
     {
         return HttpClientDetail::dispatchAsync(
             HttpClientDetail::makeSpec("GET", url, std::forward<Opts>(options)...)
         );
     }
 
-    template <HttpRequestOption... Opts> std::future<ClientResponse> PostAsync(const Url& url, Opts&&... options)
+    template <HttpRequestOption... Opts> Future<ClientResponse> PostAsync(const Url& url, Opts&&... options)
     {
         return HttpClientDetail::dispatchAsync(
             HttpClientDetail::makeSpec("POST", url, std::forward<Opts>(options)...)
         );
     }
 
-    template <HttpRequestOption... Opts> std::future<ClientResponse> PutAsync(const Url& url, Opts&&... options)
+    template <HttpRequestOption... Opts> Future<ClientResponse> PutAsync(const Url& url, Opts&&... options)
     {
         return HttpClientDetail::dispatchAsync(
             HttpClientDetail::makeSpec("PUT", url, std::forward<Opts>(options)...)
         );
     }
 
-    template <HttpRequestOption... Opts> std::future<ClientResponse> PatchAsync(const Url& url, Opts&&... options)
+    template <HttpRequestOption... Opts> Future<ClientResponse> PatchAsync(const Url& url, Opts&&... options)
     {
         return HttpClientDetail::dispatchAsync(
             HttpClientDetail::makeSpec("PATCH", url, std::forward<Opts>(options)...)
         );
     }
 
-    template <HttpRequestOption... Opts> std::future<ClientResponse> DeleteAsync(const Url& url, Opts&&... options)
+    template <HttpRequestOption... Opts> Future<ClientResponse> DeleteAsync(const Url& url, Opts&&... options)
     {
         return HttpClientDetail::dispatchAsync(
             HttpClientDetail::makeSpec("DELETE", url, std::forward<Opts>(options)...)

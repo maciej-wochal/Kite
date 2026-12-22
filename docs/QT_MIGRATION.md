@@ -85,11 +85,15 @@ if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
 ```cpp
 #include <Kite/Kite.h>
 
-CoreApplication app(argc, argv);
-String msg = Kite::format("Value: {:.2f}, hex: {:#x}", 3.14159, 255);
-kInfo() << msg;
+int main(int argc, char** argv)
+{
+    CoreApplication app(argc, argv);
+    String msg = format("Value: {:.2f}, hex: {:#x}", 3.14159, 255);
+    kInfo() << msg;
 
-File::writeText("output.txt", msg + "\n");
+    File::writeText("output.txt", msg + "\n");
+    return 0;
+}
 ```
 
 ### 3.2. HTTP POST with JSON & Bearer Auth
@@ -121,7 +125,7 @@ if (res.statusCode == 200) {
 #include <Kite/Kite.h>
 
 auto proc = Run("git", Args{"status", "--short"}, WorkDir{"/tmp"}, Timeout{5000});
-if (proc.exitCode == 0 && !proc.timedOut) {
+if (proc.exitCode == 0 and not proc.timedOut) {
     println("Changes:\n{}", proc.outputText());
 }
 ```

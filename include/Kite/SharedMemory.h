@@ -320,7 +320,7 @@ namespace Kite
 
         template <typename T>
         requires(std::is_trivially_copyable_v<T> && !std::is_same_v<T, ByteArray>)
-        bool read(T& outValue, const String& channel = {}, int timeoutMs = 0, int64 maxAgeMs = 0, bool skipUnmodified = true)
+        bool read(T& outValue, StringView channel = {}, int timeoutMs = 0, int64 maxAgeMs = 0, bool skipUnmodified = true)
         {
             return readImpl(
                 channel,
@@ -563,13 +563,13 @@ namespace Kite
             return nullptr;
         }
 
-        bool isSlotEligible(const ChannelSlot& slot, const String& chKey, const SharedReadOptions& opts) const
+        bool isSlotEligible(const ChannelSlot& slot, StringView chKey, const SharedReadOptions& opts) const
         {
             if (slot.inUse == 0 || slot.sequence == 0)
                 return false;
             if (opts.skipUnmodified)
             {
-                const auto it = m_readCursors.find(chKey);
+                const auto it = m_readCursors.find(chKey.toString());
                 if (it != m_readCursors.end() && it->second.sequence == slot.sequence &&
                     it->second.modifiedTimestampMs == slot.modifiedTimestampMs)
                     return false;
@@ -584,7 +584,7 @@ namespace Kite
         }
 
         template <typename ExtractFn>
-        bool readImpl(const String& channel, const SharedReadOptions& opts, ExtractFn&& extractFn)
+        bool readImpl(StringView channel, const SharedReadOptions& opts, ExtractFn&& extractFn)
         {
             if (!isAttached())
             {

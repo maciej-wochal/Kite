@@ -10,7 +10,17 @@
 INCLUDEPATH += $$PWD/include
 DEPENDPATH  += $$PWD/include
 
-HEADERS += $$files($$PWD/include/Kite/*.h, true)
+HEADERS += $$files($$PWD/include/Kite/*.h, true) \
+           $$files($$PWD/include/Kite/*.ipp, true)
+
+kite_compiled {
+    DEFINES += KITE_COMPILED_LIB
+    SOURCES += $$PWD/src/Compression.cpp \
+               $$PWD/src/Archive.cpp \
+               $$PWD/src/Sql.cpp \
+               $$PWD/src/SslSocket.cpp \
+               $$PWD/src/Crypto.cpp
+}
 
 unix:!macx {
     LIBS += -lpthread -ldl -lrt

@@ -1,5 +1,7 @@
 #include <Kite/Compression.h>
 #include <Kite/Debug.h>
+#include <Kite/Dir.h>
+#include <Kite/File.h>
 #include <Kite/HttpClient.h>
 #include <Kite/HttpServer.h>
 #include <Kite/Json.h>
@@ -14,6 +16,8 @@
 
 using Kite::ByteArray;
 using Kite::ByteArrayView;
+using Kite::Dir;
+using Kite::File;
 using Kite::HostAddress;
 using Kite::HttpRequest;
 using Kite::HttpResponse;
@@ -838,6 +842,146 @@ int main()
     rc = testKeepAliveLargePayloadAndConcurrency();
     if (rc != 0)
         return rc;
+
+    {
+        const String tmpRoot = Dir::tempPath() + "/kite_http_static_range_test";
+        Dir().mkpath(tmpRoot);
+        const String indexFile = tmpRoot + "/index.html";
+        const String mediaFile = tmpRoot + "/clip.bin";
+
+        CHECK(File::writeText(indexFile, "<h1>Index OK</h1>"));
+
+        ByteArray payload;
+        payload.resizeUninitialized(100000);
+        for (sizetype i = 0; i < payload.size(); ++i)
+            payload[i] = static_cast<char>('A' + (i % 26));
+        CHECK(File::writeBytes(mediaFile, payload));
+
+        HttpServer staticServer;
+        staticServer.setThreadPoolSize(2);
+        staticServer.setRawNotFoundHandler([tmpRoot](const HttpRequest& req, TcpSocket& socket) {
+            HttpServer::serveStaticDirectory(req, socket, tmpRoot);
+        });
+        CHECK(staticServer.listen(HostAddress::LocalHost, 0));
+        const uint16_t sPort = staticServer.serverPort();
+
+        // 1. Directory index resolution + ETag + Last-Modified
+        const String idxResp = sendRawHttp(sPort, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        CHECK(idxResp.startsWith("HTTP/1.1 200 OK"));
+        CHECK(idxResp.contains("Accept-Ranges: bytes"));
+        CHECK(idxResp.contains("ETag: \""));
+        CHECK(idxResp.contains("Last-Modified: "));
+        CHECK(idxResp.endsWith("<h1>Index OK</h1>"));
+
+        // Extract ETag from response
+        const auto etagPos = idxResp.indexOf("ETag: ");
+        CHECK(etagPos != String::npos);
+        const auto etagEnd = idxResp.indexOf("\r\n", etagPos + 6);
+        const String etagVal = idxResp.mid(etagPos + 6, etagEnd - (etagPos + 6));
+
+        // 2. Conditional GET -> 304 Not Modified
+        const String notModResp = sendRawHttp(
+            sPort,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: " + etagVal + "\r\n\r\n"
+        );
+        CHECK(notModResp.startsWith("HTTP/1.1 304 Not Modified"));
+        CHECK(notModResp.endsWith("\r\n\r\n"));
+
+        // 3. HEAD request -> 200 OK with full Content-Length and empty body
+        const String headResp = sendRawHttp(sPort, "HEAD /clip.bin HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        CHECK(headResp.startsWith("HTTP/1.1 200 OK"));
+        CHECK(headResp.contains("Content-Length: 100000\r\n"));
+        CHECK(headResp.endsWith("\r\n\r\n"));
+
+        // 4. Single byte range -> 206 Partial Content across multi-chunk boundary
+        const String rangeResp = sendRawHttp(
+            sPort,
+            "GET /clip.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=10-40009\r\n\r\n"
+        );
+        CHECK(rangeResp.startsWith("HTTP/1.1 206 Partial Content"));
+        CHECK(rangeResp.contains("Content-Range: bytes 10-40009/100000\r\n"));
+        CHECK(rangeResp.contains("Content-Length: 40000\r\n"));
+        const auto bodySep = rangeResp.indexOf("\r\n\r\n");
+        CHECK(bodySep != String::npos);
+        const String rangeBody = rangeResp.mid(bodySep + 4);
+        CHECK(rangeBody.size() == 40000);
+        CHECK(rangeBody[0] == static_cast<char>('A' + (10 % 26)));
+        CHECK(rangeBody[39999] == static_cast<char>('A' + (40009 % 26)));
+
+        // 5. Suffix byte range -> last 5 bytes
+        const String suffixResp = sendRawHttp(
+            sPort,
+            "GET /clip.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-5\r\n\r\n"
+        );
+        CHECK(suffixResp.startsWith("HTTP/1.1 206 Partial Content"));
+        CHECK(suffixResp.contains("Content-Range: bytes 99995-99999/100000\r\n"));
+
+        // 6. Unsatisfiable byte range -> 416 Range Not Satisfiable
+        const String badRangeResp = sendRawHttp(
+            sPort,
+            "GET /clip.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=200000-200010\r\n\r\n"
+        );
+        CHECK(badRangeResp.startsWith("HTTP/1.1 416 Range Not Satisfiable"));
+        CHECK(badRangeResp.contains("Content-Range: bytes */100000\r\n"));
+
+        // 7. Path traversal protection
+        const String traversalResp = sendRawHttp(sPort, "GET /../secret.txt HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        CHECK(traversalResp.startsWith("HTTP/1.1 400 ") || traversalResp.startsWith("HTTP/1.1 404 "));
+
+        staticServer.stop();
+        File::remove(indexFile);
+        File::remove(mediaFile);
+        Dir(tmpRoot).removeRecursively();
+    }
+
+    // Auto-gzip negotiation tests
+    {
+        HttpServer gzServer;
+        gzServer.setThreadPoolSize(2);
+        gzServer.setGzipEnabled(true);
+        gzServer.setGzipMinLength(512);
+
+        String largeJson = "{\"items\":[";
+        for (int i = 0; i < 60; ++i)
+        {
+            if (i > 0)
+                largeJson += ",";
+            largeJson += "{\"id\":" + String::number(i) + ",\"status\":\"active_stream_ok\"}";
+        }
+        largeJson += "]}";
+
+        gzServer.get("/api/large.json", [largeJson](const HttpRequest&) {
+            return HttpResponse::json(largeJson);
+        });
+        gzServer.get("/api/small.json", [](const HttpRequest&) {
+            return HttpResponse::json("{\"ok\":true}");
+        });
+
+        CHECK(gzServer.listen(HostAddress::LocalHost, 0));
+        const uint16_t gzPort = gzServer.serverPort();
+
+        const auto gzResp = Kite::Get(
+            "http://127.0.0.1:" + String::number(gzPort) + "/api/large.json",
+            Kite::Header{{"Accept-Encoding", "gzip, deflate"}}
+        );
+        CHECK(gzResp.statusCode == 200);
+        CHECK(gzResp.body == largeJson);
+
+        const String rawGz = sendRawHttp(
+            gzPort,
+            "GET /api/large.json HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n"
+        );
+        CHECK(rawGz.contains("Content-Encoding: gzip\r\n"));
+        CHECK(rawGz.contains("Vary: Accept-Encoding\r\n"));
+
+        const String rawSmall = sendRawHttp(
+            gzPort,
+            "GET /api/small.json HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n"
+        );
+        CHECK(!rawSmall.contains("Content-Encoding: gzip"));
+
+        gzServer.stop();
+    }
 
     return 0;
 }

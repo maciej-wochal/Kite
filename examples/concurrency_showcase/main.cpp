@@ -55,7 +55,7 @@ int main()
     ThreadGroup<Thread> consumers;
     for (int i = 0; i < 2; ++i)
     {
-        auto* worker = consumers.add([&, i](Thread& self) {
+        consumers.add(format("consumer-{}", i + 1), [&, i](Thread& self) {
             const String workerName = format("{} (#{})", self.name(), i + 1);
             // Range-based loop drains Channel<T> until queue.close() is called
             for (WorkItem item : queue)
@@ -70,7 +70,6 @@ int main()
                 });
             }
         });
-        worker->setName(format("consumer-{}", i + 1));
     }
     consumers.startAll();
 
