@@ -17,7 +17,7 @@ Kite provides two complementary communication layers with zero external dependen
 `SharedMemory` supports both raw byte buffers and **named multi-channel slots** inside a single shared segment. Each channel maintains its own monotonic sequence number and timestamp so consumers can skip already-seen frames (`SkipUnmodified{true}`) and ignore stale data (`MaxAge{100}`):
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 struct SensorSnapshot
 {
@@ -31,7 +31,7 @@ int main()
     // 1. Single-instance process guard (OS kernel releases lock even on SIGKILL)
     SystemSemaphore instanceLock("kite_sensor_hub");
     auto lockGuard = instanceLock.tryLock();
-    if (!lockGuard)
+    if (not lockGuard)
     {
         kWarning() << "Another instance is already running";
         return 1;
@@ -39,7 +39,7 @@ int main()
 
     // 2. Create or attach a 64 KiB multi-channel shared memory segment
     SharedMemory shm("industrial_telemetry");
-    if (!shm.createOrAttach(64 * KB))
+    if (not shm.createOrAttach(64 * KB))
     {
         eprintln("SharedMemory error: {}", shm.errorString());
         return 1;
@@ -69,13 +69,13 @@ int main()
 Use `LocalServer` and `LocalSocket` for ordered command/response protocols, JSON-RPC, or control channels between a background daemon and CLI/GUI tools—2–3x faster than `127.0.0.1` TCP and invisible to external network interfaces:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
     LocalServer server;
     LocalServer::removeServer("kite_control_pipe");
-    if (!server.listen("kite_control_pipe"))
+    if (not server.listen("kite_control_pipe"))
     {
         eprintln("Listen failed: {}", server.errorString());
         return 1;
@@ -90,7 +90,7 @@ int main()
         if (server.waitForNewConnection(1000))
         {
             auto peer = server.nextPendingConnection();
-            if (peer && peer->waitForReadyRead(1000))
+            if (peer and peer->waitForReadyRead(1000))
             {
                 String request = peer->readLine().toString().trimmed();
                 println("Daemon received: {}", request);

@@ -25,12 +25,12 @@ int main()
     HttpProxy proxy;
 
     // 1. Configure an upstream pool with weighted least-connections & backup failover
-    Kite::UpstreamGroup apiPool;
+    UpstreamGroup apiPool;
     apiPool.name = "api_cluster";
-    apiPool.policy = Kite::LoadBalancePolicy::LeastConnections;
-    apiPool.servers.append(Kite::UpstreamServer{"http://10.0.1.10:8080", /*weight=*/3, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
-    apiPool.servers.append(Kite::UpstreamServer{"http://10.0.1.11:8080", /*weight=*/2, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
-    apiPool.servers.append(Kite::UpstreamServer{"http://10.0.1.99:8080", /*weight=*/1, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/true});
+    apiPool.policy = LoadBalancePolicy::LeastConnections;
+    apiPool.servers.append(UpstreamServer{"http://10.0.1.10:8080", /*weight=*/3, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
+    apiPool.servers.append(UpstreamServer{"http://10.0.1.11:8080", /*weight=*/2, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/false});
+    apiPool.servers.append(UpstreamServer{"http://10.0.1.99:8080", /*weight=*/1, /*maxFails=*/3, /*failTimeoutMs=*/10000, /*backup=*/true});
     proxy.addUpstream(std::move(apiPool));
 
     // 2. Global IP ACL and leaky-bucket rate limit (50 req/s, burst 100)
@@ -96,7 +96,7 @@ acl.addRule(AccessControlList::Action::Allow, "2001:db8::/32");
 acl.addRule(AccessControlList::Action::Deny,  "all");
 
 server.get("/internal", [&acl](const HttpRequest& req) {
-    if (!acl.isAllowed(req.peerAddress().toString()))
+    if (not acl.isAllowed(req.peerAddress().toString()))
         return HttpResponse(403, "Forbidden");
     return HttpResponse::ok("Allowed");
 });
@@ -111,7 +111,7 @@ server.get("/internal", [&acl](const HttpRequest& req) {
 LeakyBucketRateLimiter limiter(10.0, 25.0);
 
 server.get("/api/search", [&limiter](const HttpRequest& req) {
-    if (!limiter.allow(req.peerAddress().toString()))
+    if (not limiter.allow(req.peerAddress().toString()))
         return HttpResponse(429, "Too Many Requests");
 
     return HttpResponse::json(R"({"results":[]})");
@@ -128,7 +128,7 @@ htpasswd.loadFromFile("/etc/kite/.htpasswd");
 
 server.get("/admin", [&htpasswd](const HttpRequest& req) {
     String authenticatedUser;
-    if (!htpasswd.verifyAuthorizationHeader(req.header("Authorization"), &authenticatedUser))
+    if (not htpasswd.verifyAuthorizationHeader(req.header("Authorization"), &authenticatedUser))
     {
         HttpResponse res(401, "Unauthorized");
         res.setHeader("WWW-Authenticate", R"(Basic realm="Admin Area")");
@@ -160,7 +160,7 @@ verifier.configure("super-secret-signing-key-at-least-32-bytes", "https://exampl
 server.get("/api/profile", [&verifier](const HttpRequest& req) {
     String subject;
     JsonObject claims;
-    if (!verifier.verifyAuthorizationHeader(req.header("Authorization"), &subject, &claims))
+    if (not verifier.verifyAuthorizationHeader(req.header("Authorization"), &subject, &claims))
         return HttpResponse(401, "Invalid or expired Bearer token");
 
     return HttpResponse::json(format(R"({{"user":"{}","role":"{}"}})", subject, claims.value("role").toString()));
@@ -181,12 +181,12 @@ server.get("/api/profile", [&verifier](const HttpRequest& req) {
 int main()
 {
     const String email = "alice@gmail.com";
-    const String clientId = Kite::Env::get("OAUTH_CLIENT_ID");
-    const String clientSecret = Kite::Env::get("OAUTH_CLIENT_SECRET");
+    const String clientId = Env::get("OAUTH_CLIENT_ID");
+    const String clientSecret = Env::get("OAUTH_CLIENT_SECRET");
 
     // 1. Auto-discover OAuth2 endpoints & SMTP server settings from email domain
     OAuth2MailProfile profile = OAuth2AutoDiscovery::discoverForEmail(email, clientId, clientSecret);
-    if (!profile.isValid())
+    if (not profile.isValid())
     {
         eprintln("Unsupported provider for {}", email);
         return 1;
@@ -201,7 +201,7 @@ int main()
         /*timeoutMs=*/120000
     );
 
-    if (!authRes.ok())
+    if (not authRes.ok())
     {
         eprintln("OAuth2 error: {}", authRes.errorString);
         return 1;

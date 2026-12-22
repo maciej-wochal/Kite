@@ -13,7 +13,7 @@ Kite includes a complete, cross-platform concurrency and background daemon stack
 `Kite::ThreadPool` dynamically scales worker threads between `minThreadCount` and `maxThreadCount`, retires idle threads after `expiryTimeout`, uses compact 512 KiB stacks by default (`Thread::setStackSize`), and trims allocator arenas (`trimProcessHeap()`) when burst workers spin down:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -42,7 +42,7 @@ int main()
 `Async(...)` schedules tasks on the global (or a custom) `ThreadPool` and returns a `Future<T>` supporting continuations (`.then(...)`), heterogeneous tuple joins (`waitForResults(...)`), and homogeneous collection joins (`whenAll(...)`):
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int fetchOrderCount()
 {
@@ -85,7 +85,7 @@ int main()
 `Channel<T>` is a thread-safe, bounded MPMC (multi-producer, multi-consumer) queue that supports range-based `for` loops, `trySend` / `tryReceive`, `drain()`, and cooperative `CancelToken` timeouts:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -94,7 +94,7 @@ int main()
     auto producer = Async([jobs]() mutable {
         for (int i = 1; i <= 5; ++i)
         {
-            if (!jobs.trySend(format("job-{}", i)))
+            if (not jobs.trySend(format("job-{}", i)))
                 jobs.send(format("job-{}", i));
         }
         jobs.close(); // Unblocks waiting consumers cleanly
@@ -119,17 +119,15 @@ int main()
 
 ```cpp
 ThreadGroup<> workers;
-auto* sync = workers.add([](Thread& self) {
-    while (!self.isInterruptionRequested())
+workers.add("SyncWorker", [](Thread& self) {
+    while (not self.isInterruptionRequested())
         Thread::msleep(50);
 });
-sync->setName("SyncWorker");
 
-auto* metrics = workers.add([](Thread& self) {
-    while (!self.isInterruptionRequested())
+workers.add("MetricsWorker", [](Thread& self) {
+    while (not self.isInterruptionRequested())
         Thread::msleep(50);
 });
-metrics->setName("MetricsWorker");
 
 workers.startAll();
 
@@ -219,7 +217,7 @@ int main()
     // Cron expression with overlap explicitly allowed
     scheduler.every("*/5 * * * *", "external_sync", [] {
         kInfo() << "Syncing external feed every 5 minutes";
-    }, Kite::AllowOverlap{true});
+    }, AllowOverlap{true});
 
     scheduler.start();
     // ... application runs ...

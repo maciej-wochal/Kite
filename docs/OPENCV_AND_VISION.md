@@ -56,7 +56,7 @@ int main()
 int main()
 {
     SharedMemory shm("plant_cameras");
-    if (!shm.createOrAttach(32 * MB))
+    if (not shm.createOrAttach(32 * MB))
     {
         eprintln("SharedMemory error: {}", shm.errorString());
         return 1;
@@ -82,7 +82,7 @@ int main()
 int main()
 {
     SharedMemory shm("plant_cameras");
-    if (!shm.attach())
+    if (not shm.attach())
     {
         eprintln("Waiting for camera producer: {}", shm.errorString());
         return 1;

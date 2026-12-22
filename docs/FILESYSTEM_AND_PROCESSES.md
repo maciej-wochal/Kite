@@ -15,7 +15,7 @@ Kite replaces verbose C++ `<filesystem>`, `std::ifstream`, `fork`/`exec`, `Creat
 `File::lineViews()` reads multi-gigabyte log files in 16 KiB pages and yields `StringView` slices without heap-allocating a `String` per line. Combined with `.reversed()`, `.skipWhile()`, and `.takeWhile()`, you can scan the tail of a 5 GB log file in microseconds:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -52,7 +52,7 @@ int main()
 `Dir::walk()` traverses directory trees lazily and supports predicate filtering (`where`), total byte aggregation (`totalSize`), batch copying (`copyTo`), and deadline-bounded cleanup (`removeAll`):
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -83,7 +83,7 @@ int main()
 `Watch(...)` sets up a background `FileSystemWatcher` in a single expression with wildcard `NameFilters` and `FileChange` event inspection (`ev.isCreated()`, `ev.isModified()`, `ev.isRemoved()`):
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -92,7 +92,7 @@ int main()
         NameFilters{"*.conf", "*.json"},
         PollInterval(50),
         [](const FileChange& ev) {
-            if (ev.isModified() || ev.isCreated())
+            if (ev.isModified() or ev.isCreated())
                 println("Config changed: {} (event={})", ev.path, static_cast<int>(ev.type));
         }
     );
@@ -116,12 +116,12 @@ int main()
 `Kite::Run(...)` executes external commands safely (without shell-injection vulnerabilities) using strongly typed arguments (`Args`, `WorkDir`, `Env`, `StdIn`, `Timeout`). For long-running or piped processes, use `Kite::Process` directly:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
     // 1. One-line declarative execution with timeout and working directory
-    ProcessResult gitRes = Kite::Run(
+    ProcessResult gitRes = Run(
         "git",
         Args{"log", "-n", "5", "--oneline"},
         WorkDir{"."},
@@ -134,7 +134,7 @@ int main()
         eprintln("git failed (exit {}): {}", gitRes.exitCode, gitRes.errorText());
 
     // 2. Feed stdin to an external tool
-    ProcessResult grepRes = Kite::Run(
+    ProcessResult grepRes = Run(
         "grep",
         Args{"-i", "error"},
         StdIn{"INFO: boot\nERROR: sensor timeout\nINFO: recovered\n"},
@@ -163,7 +163,7 @@ int main()
 `Kite::Library` resolves `.so`, `.dylib`, or `.dll` modules across platform naming conventions (`libfoo.so`, `libfoo.dylib`, `foo.dll`) and provides type-safe function pointer resolution via `resolve<Signature>()` and `tryCall<Signature>()`:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -174,7 +174,7 @@ int main()
 
     // 2. Persistent Library handle with multiple bound symbols
     Library plugin("vision_plugin");
-    if (!plugin.load())
+    if (not plugin.load())
     {
         eprintln("Plugin load failed: {}", plugin.errorString());
         return 1;

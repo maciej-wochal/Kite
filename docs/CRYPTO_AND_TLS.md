@@ -31,7 +31,7 @@ int main()
     // 3. Decrypt and verify authenticity
     bool ok = false;
     SecureByteArray recovered = Cipher::decryptSecure(sealedBlob.view(), key, Cipher::Aes256Gcm, aad.view(), &ok);
-    if (!ok)
+    if (not ok)
     {
         eprintln("Authentication tag mismatch — data corrupted or tampered!");
         return 1;
@@ -45,7 +45,7 @@ int main()
 ### Password-Based Key Derivation (PBKDF2-HMAC-SHA256)
 
 ```cpp
-const ByteArray salt = Kite::Crypto::randomBytes(16);
+const ByteArray salt = Crypto::randomBytes(16);
 SecureByteArray derivedKey = Cipher::deriveSecureKey("correct-horse-battery-staple", salt.view(), /*iterations=*/200000);
 
 ByteArray encryptedVault = Cipher::encrypt(ByteArray("API_SECRET_TOKEN"), derivedKey);
@@ -63,12 +63,12 @@ Use `Crypto::sha256` / `Crypto::sha512` for one-shot hashing, `Hash` for increme
 int main()
 {
     // 1. One-shot SHA-256 & HMAC-SHA256
-    const String digestHex = Kite::Crypto::sha256("hello world").toHex();
-    const ByteArray mac = Kite::Crypto::hmacSha256(ByteArray("webhook-secret"), ByteArray("{\"event\":\"paid\"}"));
+    const String digestHex = Crypto::sha256("hello world").toHex();
+    const ByteArray mac = Crypto::hmacSha256(ByteArray("webhook-secret"), ByteArray("{\"event\":\"paid\"}"));
 
     // Verify webhook signature in constant time
     const ByteArray receivedMac = ByteArray::fromHex(mac.toHex().toByteArrayView());
-    if (!Kite::Crypto::constantTimeEquals(mac, receivedMac))
+    if (not Crypto::constantTimeEquals(mac, receivedMac))
         return 1;
 
     // 2. Streaming SHA-256 over a large file without loading it into RAM
@@ -116,8 +116,8 @@ int main()
     PrivateKey rsaPriv = PrivateKey::generateRsa(2048);
     PublicKey rsaPub = rsaPriv.toPublicKey();
 
-    const ByteArray wrappedSecret = rsaPub.encrypt(ByteArray("session-key-material"), Kite::EncryptionAlgorithm::EME_PKCS1_OAEP_SHA256);
-    const SecureByteArray unwrapped = rsaPriv.decryptSecure(wrappedSecret.view(), Kite::EncryptionAlgorithm::EME_PKCS1_OAEP_SHA256);
+    const ByteArray wrappedSecret = rsaPub.encrypt(ByteArray("session-key-material"), EncryptionAlgorithm::EME_PKCS1_OAEP_SHA256);
+    const SecureByteArray unwrapped = rsaPriv.decryptSecure(wrappedSecret.view(), EncryptionAlgorithm::EME_PKCS1_OAEP_SHA256);
 
     // 3. X25519 Elliptic-Curve Diffie-Hellman (ECDH) shared secret
     PrivateKey alicePriv = PrivateKey::generateX25519();
@@ -125,7 +125,7 @@ int main()
 
     SecureByteArray aliceShared = alicePriv.deriveSecureSharedSecret(bobPriv.toPublicKey());
     SecureByteArray bobShared = bobPriv.deriveSecureSharedSecret(alicePriv.toPublicKey());
-    println("ECDH secrets match: {}", Kite::Crypto::constantTimeEquals(aliceShared.toByteArray(), bobShared.toByteArray()));
+    println("ECDH secrets match: {}", Crypto::constantTimeEquals(aliceShared.toByteArray(), bobShared.toByteArray()));
     return 0;
 }
 ```
@@ -137,16 +137,16 @@ int main()
 `RandomGenerator::global()` returns a pointer to a thread-safe AES-256-CTR CSPRNG seeded from OS entropy (with automatic fork-detection and re-seeding), requiring zero OpenSSL dependencies:
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
-    auto* rng = RandomGenerator::global();
+    RandomGenerator rng = RandomGenerator::securelySeeded();
 
-    const uint64 token64 = rng->generate64();
-    const int diceRoll = rng->bounded(1, 7); // Uniform integer in [1, 6]
+    const uint64 token64 = rng.generate64();
+    const int diceRoll = rng.bounded(1, 7); // Uniform integer in [1, 6]
     ByteArray nonce(24, '\0');
-    rng->fillBytes(nonce.data(), nonce.size());
+    rng.fillBytes(nonce.data(), nonce.size());
 
     println("Token={:#x}, Roll={}, Nonce={}", token64, diceRoll, nonce.toHex());
     return 0;
@@ -169,7 +169,7 @@ int main()
     tls.setServerName("example.com"); // TLS SNI + hostname certificate check
     tls.setCancelToken(CancelToken(Timeout{5000}));
 
-    if (!tls.connectToHostEncrypted("example.com", 443))
+    if (not tls.connectToHostEncrypted("example.com", 443))
     {
         eprintln("TLS handshake failed: {}", tls.errorString());
         return 1;

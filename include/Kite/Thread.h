@@ -1472,6 +1472,14 @@ namespace Kite
             return items.back().get();
         }
 
+        T* add(StringView name, std::function<void(Thread&)> fn)
+        {
+            auto ptr = Thread::create(std::move(fn));
+            ptr->setName(name);
+            items.push_back(std::move(ptr));
+            return items.back().get();
+        }
+
         T* operator[](std::size_t index) const noexcept
         {
             return items[index].get();

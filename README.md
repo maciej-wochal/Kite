@@ -344,7 +344,7 @@ int main()
 ### 5. Shared Memory & Process Semaphore (SharedMemory + SystemSemaphore)
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 struct Telemetry
 {
@@ -357,7 +357,7 @@ int main()
     // Single-instance lock (released by OS kernel even on SIGKILL)
     SystemSemaphore instanceLock("telemetry_daemon");
     auto guard = instanceLock.tryLock();
-    if (!guard)
+    if (not guard)
     {
         kWarning() << "Daemon is already running!";
         return 0;

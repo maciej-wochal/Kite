@@ -25,7 +25,7 @@ int main()
         "features": ["tls", "gzip", "jwt"]
     })", &err);
 
-    if (!doc.isValid())
+    if (not doc.isValid())
     {
         eprintln("JSON parse error at offset {}: {}", err.offset, err.errorString());
         return 1;
@@ -116,7 +116,7 @@ int main()
 `Settings` reads and writes INI, YAML, TOML, and Windows Registry keys through a single hierarchical key path API (`"network/port"`, `"auth/token"`):
 
 ```cpp
-#include <Kite/Core.h>
+#include <Kite/Kite.h>
 
 int main()
 {
@@ -151,7 +151,7 @@ int main()
     Archive zip = Archive::fromFile("bundle.zip");
     for (const auto& entry : zip.entryViews())
     {
-        if (entry.name().endsWith(".json") && entry.size() < 1 * MB)
+        if (entry.name().endsWith(".json") and entry.size() < 1 * MB)
         {
             ByteArray jsonBytes = entry.read();
             println("Read {} ({} bytes)", entry.name(), jsonBytes.size());
@@ -160,8 +160,8 @@ int main()
 
     // 3. Direct buffer compression (Gzip / Zlib / Deflate)
     ByteArray raw("Repeated payload data...");
-    ByteArray gz = raw.compressed(Kite::CompressionFormat::Gzip);
-    ByteArray restored = gz.uncompressed(Kite::CompressionFormat::Gzip);
+    ByteArray gz = raw.compressed(CompressionFormat::Gzip);
+    ByteArray restored = gz.uncompressed(CompressionFormat::Gzip);
     return 0;
 }
 ```

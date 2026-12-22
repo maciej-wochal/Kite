@@ -124,7 +124,7 @@ int main(int argc, char* argv[])
         return HttpResponse::json(format(R"({{"dynamic_path":"{}"}})", req.path()));
     });
 
-    if (!web.loadFromFile("server.conf") || !web.listen(HostAddress::Any, 8080))
+    if (not web.loadFromFile("server.conf") or not web.listen(HostAddress::Any, 8080))
     {
         eprintln("Startup failed: {}", web.errorString());
         return 1;
@@ -152,20 +152,20 @@ int main()
     cfg.limitReqZones.append({"api_zone", "$remote_addr", 30.0, true});
 
     // 2. Define upstream pool
-    Kite::UpstreamGroup pool;
+    UpstreamGroup pool;
     pool.name = "backend_pool";
-    pool.policy = Kite::LoadBalancePolicy::LeastConnections;
+    pool.policy = LoadBalancePolicy::LeastConnections;
     pool.servers.append({"http://127.0.0.1:9001", 2});
     pool.servers.append({"http://127.0.0.1:9002", 1, 3, 10000, true}); // backup
     cfg.upstreams.append(std::move(pool));
 
     // 3. Configure virtual host and locations
-    Kite::WebServerVirtualHost vhost;
+    WebServerVirtualHost vhost;
     vhost.listens.append({"0.0.0.0", 8080, false, false, true});
     vhost.serverNames = {"_"};
     vhost.gzipEnabled = true;
 
-    Kite::WebServerLocationConfig apiLoc;
+    WebServerLocationConfig apiLoc;
     apiLoc.path = "/api/";
     apiLoc.proxyPass = "http://backend_pool/";
     apiLoc.hasLimitReq = true;
@@ -173,7 +173,7 @@ int main()
     apiLoc.proxySetHeaders.emplace_back("X-Forwarded-Proto", "$scheme");
     vhost.locations.append(std::move(apiLoc));
 
-    Kite::WebServerLocationConfig spaLoc;
+    WebServerLocationConfig spaLoc;
     spaLoc.path = "/";
     spaLoc.root = "/var/www/spa";
     spaLoc.tryFiles = {"$uri", "$uri/", "/index.html"};
@@ -186,7 +186,7 @@ int main()
         return HttpResponse::ok("OK");
     });
 
-    if (web.loadConfig(std::move(cfg)) && web.listen(HostAddress::Any, 8080))
+    if (web.loadConfig(std::move(cfg)) and web.listen(HostAddress::Any, 8080))
     {
         println("Programmatic WebServer running on :{}", web.serverPort());
     }
@@ -331,13 +331,13 @@ Before replacing a live configuration file or included snippet (for example from
 
 ```cpp
 // Validate a staged file against the active base directory, swap atomically, and hot-reload
-if (!web.deployConfigFromFile("/tmp/server.conf.staged", "/etc/kite/server.conf"))
+if (not web.deployConfigFromFile("/tmp/server.conf.staged", "/etc/kite/server.conf"))
 {
     eprintln("Config validation failed: {}", web.errorString());
 }
 
 // Or validate & deploy a single included virtual-host file in full context
-if (!web.deployIncludeFile("/tmp/tenant.conf.staged", "/etc/kite/conf.d/tenant.conf"))
+if (not web.deployIncludeFile("/tmp/tenant.conf.staged", "/etc/kite/conf.d/tenant.conf"))
 {
     eprintln("Include validation failed: {}", web.errorString());
 }

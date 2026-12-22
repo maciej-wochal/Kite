@@ -65,6 +65,11 @@ jobs:
       - name: Build
         run: cmake --build build -j
 
+      - name: Verify documentation C++ snippets
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: python3 scripts/check_docs_snippets.py
+
       - name: Run CTest
         run: ctest --test-dir build --output-on-failure
 
