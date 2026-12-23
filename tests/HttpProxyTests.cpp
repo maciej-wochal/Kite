@@ -101,33 +101,19 @@ static int testHttpAndHlsStreamingProxy()
 static int testWebSocketSignalingTunnelAndAuthGuard()
 {
     WebSocketServer wsBackend;
+    AtomicBool backendAccepted{false};
+    wsBackend.onNewConnection = [&](std::shared_ptr<WebSocket> conn)
+    {
+        if (!conn)
+            return;
+        conn->onTextMessageReceived = [raw = conn.get()](const String& msg)
+        {
+            raw->sendTextMessage(String("answer:") + msg);
+        };
+        backendAccepted.store(true);
+    };
     CHECK(wsBackend.listen(HostAddress::LocalHost, 0));
     const String wsUpstream = format("http://127.0.0.1:{}", wsBackend.serverPort());
-
-    AtomicBool stopBackendWorker{false};
-    Mutex serverConnMutex;
-    std::shared_ptr<WebSocket> serverConn;
-    auto backendWorker = Thread::create([&](Thread&)
-    {
-        while (!stopBackendWorker.load())
-        {
-            if (wsBackend.hasPendingConnections())
-            {
-                auto conn = wsBackend.nextPendingConnection();
-                if (conn)
-                {
-                    conn->onTextMessageReceived = [raw = conn.get()](const String& msg)
-                    {
-                        raw->sendTextMessage(String("answer:") + msg);
-                    };
-                    MutexLocker lock(serverConnMutex);
-                    serverConn = std::move(conn);
-                }
-            }
-            Thread::msleep(10);
-        }
-    });
-    backendWorker->start();
 
     HttpServer edge;
     edge.setThreadPoolSize(4);
@@ -160,15 +146,8 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
     };
 
     CHECK(wsClient.open(Url{format("ws://127.0.0.1:{}/ws/signaling", edgePort)}, 3000));
-    for (int i = 0; i < 50; ++i)
-    {
-        {
-            MutexLocker lock(serverConnMutex);
-            if (serverConn)
-                break;
-        }
+    for (int i = 0; i < 50 && !backendAccepted.load(); ++i)
         Thread::msleep(5);
-    }
     Thread::msleep(15);
     CHECK(wsClient.sendTextMessage("v=0\r\no=webrtc-offer"));
 
@@ -183,13 +162,6 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
     }
 
     wsClient.close();
-    stopBackendWorker.store(true);
-    backendWorker->wait();
-    {
-        MutexLocker lock(serverConnMutex);
-        if (serverConn)
-            serverConn->close();
-    }
     proxy.stop();
     edge.stop();
     wsBackend.close();
@@ -201,19 +173,23 @@ static int testWebSocketSignalingTunnelAndAuthGuard()
 
 int main()
 {
+    println("[HttpProxyTests] 1/6 testHttpAndHlsStreamingProxy");
     int rc = testHttpAndHlsStreamingProxy();
     if (rc != 0)
         return rc;
 
+    println("[HttpProxyTests] 2/6 testWebSocketSignalingTunnelAndAuthGuard");
     rc = testWebSocketSignalingTunnelAndAuthGuard();
     if (rc != 0)
         return rc;
 
+    println("[HttpProxyTests] 3/6 runHttpProxyTunnelsAndTlsTests");
     extern int runHttpProxyTunnelsAndTlsTests();
     rc = runHttpProxyTunnelsAndTlsTests();
     if (rc != 0)
         return rc;
 
+    println("[HttpProxyTests] 4/6 auto-gzip HLS manifest");
     // Verify automatic gzip compression for proxied HLS manifests (.m3u8)
     {
         HttpServer hlsOrigin;
@@ -244,6 +220,7 @@ int main()
             "http://127.0.0.1:" + String::number(edge.serverPort()) + "/hls/cam1/index.m3u8",
             Header{{"Accept-Encoding", "gzip"}}
         );
+        proxy.stop();
         edge.stop();
         hlsOrigin.stop();
 
@@ -251,6 +228,7 @@ int main()
         CHECK(resp.body == playlist);
     }
 
+    println("[HttpProxyTests] 5/6 upstream round-robin, failover, and ACL");
     // Verify UpstreamGroup round-robin, failover on 502/unreachable, keep-alive pooling, ACL CIDR, and rate limiting
     {
         AtomicInt hitsA{0};
@@ -284,7 +262,7 @@ int main()
         opts.stripPrefix = true;
         opts.keepAliveUpstream = true;
         opts.failoverOnError = true;
-        opts.connectTimeoutMs = 1000;
+        opts.connectTimeoutMs = 250;
         opts.ioTimeoutMs = 2000;
         opts.extraHeaders.emplace_back("X-Edge-Tag", "KiteLB");
         proxy.route("/cluster/*", "http://media_cluster/", opts);
@@ -312,10 +290,12 @@ int main()
         const auto rDenied = Kite::Get(url);
         CHECK(rDenied.statusCode == 403);
 
+        proxy.stop();
         edge.stop();
         backendB.stop();
     }
 
+    println("[HttpProxyTests] 6/6 per-IP leaky bucket rate limiter");
     // Verify per-IP leaky bucket rate limiter -> 429 Too Many Requests
     {
         HttpServer origin;
@@ -340,9 +320,11 @@ int main()
         const auto limited = Kite::Get(url);
         CHECK(limited.statusCode == 429);
 
+        proxy.stop();
         edge.stop();
         origin.stop();
     }
 
+    println("[HttpProxyTests] all passed");
     return 0;
 }

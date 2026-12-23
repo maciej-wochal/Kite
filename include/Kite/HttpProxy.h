@@ -494,8 +494,11 @@ namespace Kite
                     if (!closed && s.toClientOffset >= s.toClient.size() && (uPfd.revents & inMask) != 0)
                         closed = (pumpDirection(s.upstreamFd, s.clientFd, s.toClient, s.toClientOffset, ioBuf.data(), ioBuf.size()) < 0);
 
-                    if (!closed && !s.bidirectional && (cPfd.revents & POLLHUP) != 0)
+                    if (!closed && ((cPfd.revents & POLLHUP) != 0 || (uPfd.revents & POLLHUP) != 0) &&
+                        s.toClientOffset >= s.toClient.size() && s.toUpstreamOffset >= s.toUpstream.size())
+                    {
                         closed = true;
+                    }
 
                     if (closed)
                     {

@@ -41,7 +41,7 @@ static int testMultiplexedTunnelsOnSingleWorkerThread()
             List<std::unique_ptr<TcpSocket>> peers;
             while (!stopBackend.load())
             {
-                if (backend.waitForNewConnection(10))
+                if (backend.waitForNewConnection(peers.isEmpty() ? 10 : 1))
                 {
                     auto sock = backend.nextPendingConnection();
                     if (sock)
@@ -107,6 +107,7 @@ static int testMultiplexedTunnelsOnSingleWorkerThread()
         CHECK(handshakeResp.startsWith("HTTP/1.1 101"));
     }
 
+    println("[HttpProxyTests] 3a-1/6 handshakes done, activeTunnelCount={}", proxy.activeTunnelCount());
     CHECK(proxy.activeTunnelCount() == static_cast<std::size_t>(kTunnelCount));
 
     for (int i = 0; i < kTunnelCount; ++i)
@@ -117,12 +118,14 @@ static int testMultiplexedTunnelsOnSingleWorkerThread()
         CHECK(clients[i].readAll(0).toString() == ("ECHO:" + payload));
     }
 
+    println("[HttpProxyTests] 3a-2/6 echo roundtrips done, closing clients");
     for (int i = 0; i < kTunnelCount; ++i)
         clients[i].close();
 
     for (int i = 0; i < 50 && proxy.activeTunnelCount() > 0; ++i)
         Thread::msleep(10);
 
+    println("[HttpProxyTests] 3a-3/6 clients closed, activeTunnelCount={}", proxy.activeTunnelCount());
     CHECK(proxy.activeTunnelCount() == 0);
 
     stopBackend.store(true);
@@ -229,11 +232,13 @@ static int testHttpsEdgeTerminationAndForwardedProto()
 
 int runHttpProxyTunnelsAndTlsTests()
 {
+    println("[HttpProxyTests] 3a/6 testMultiplexedTunnelsOnSingleWorkerThread");
     int rc = testMultiplexedTunnelsOnSingleWorkerThread();
     if (rc != 0)
         return rc;
 
 #ifdef KITE_ENABLE_SSL
+    println("[HttpProxyTests] 3b/6 testHttpsEdgeTerminationAndForwardedProto");
     rc = testHttpsEdgeTerminationAndForwardedProto();
     if (rc != 0)
         return rc;
